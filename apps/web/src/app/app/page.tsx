@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { AudioLines, LogOut } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth/server';
+import { getServerDb } from '@/lib/auth/server';
+import { getUserPermissions, hasPermission } from '@/lib/auth/authorization';
 import styles from './page.module.css';
 
 export const metadata: Metadata = {
@@ -13,6 +15,8 @@ export const metadata: Metadata = {
 export default async function AppDashboardPage() {
   const user = await getCurrentUser();
   if (!user) redirect('/login?returnTo=%2Fapp');
+  const permissions = await getUserPermissions(getServerDb(), user.id);
+  const canManageRoles = hasPermission(permissions, 'roles.manage');
 
   return (
     <main className={styles.page}>
@@ -44,6 +48,11 @@ export default async function AppDashboardPage() {
           </div>
         </div>
         <p className={styles.comingSoon}>Các công cụ quản lý cuộc họp sẽ sớm có mặt tại đây.</p>
+        {canManageRoles && (
+          <p className={styles.comingSoon}>
+            <Link href="/app/admin">Quản lý vai trò và người dùng</Link>
+          </p>
+        )}
       </section>
     </main>
   );

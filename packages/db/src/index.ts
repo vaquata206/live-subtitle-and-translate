@@ -1,5 +1,5 @@
 import { drizzle } from 'drizzle-orm/postgres-js';
-export { and, eq, gt, isNull } from 'drizzle-orm';
+export { and, asc, count, eq, gt, isNull, sql } from 'drizzle-orm';
 import postgres from 'postgres';
 import * as schema from './schema';
 

@@ -18,12 +18,13 @@ WHERE role_id IS NULL;
 SELECT u.id, u.role AS legacy_role, r.key AS role_key
 FROM users AS u
 JOIN roles AS r ON r.id = u.role_id
-WHERE u.role::text <> r.key;
+WHERE (u.role::text = 'admin' AND r.key <> 'admin')
+   OR (u.role::text = 'user' AND r.key = 'admin');
 ```
 
 Chỉ sau khi qua cổng này operator mới bật cờ cấu hình đọc `role_id`. Cờ phải cho phép tắt ngay để quay lại đọc enum cũ. Không ngừng dual-write và không xóa `users.role`/enum trước task contract riêng.
 
-**Cần chốt trước PR 3:** PostgreSQL enum hiện tại chỉ biểu diễn `user` và `admin`, còn custom role có key riêng. Vì vậy kiểm tra thứ hai ở trên sẽ báo mismatch cho mọi user mang custom role, dù `role_id` hợp lệ. Không được bật role assignment/custom-role read trước khi chốt cách xử lý. Phương án đề xuất là giữ enum legacy làm fallback: user role `admin` phải khớp role key `admin`; user role `user` có thể map tới `user` hoặc custom role. Khi đó SQL gate thứ hai cần được điều chỉnh để kiểm tra đúng projection này. Nếu giữ nguyên điều kiện equality hiện tại cho mọi role thì phải hoãn gán custom role cho tới task contract riêng. Xung đột này không chặn PR 1b schema; nó phải được giải quyết trước PR 3.
+**Đã chốt trong PR 3:** PostgreSQL enum cũ chỉ biểu diễn `user` và `admin`. Khi dual-write, role tùy chỉnh được chiếu thành enum `user`; role hệ thống `admin` luôn phải khớp `admin`. SQL gate trên cho phép projection này nhưng bắt lỗi admin mismatch. Resolver chỉ đọc `role_id` khi `AUTH_ROLE_ID_READ_ENABLED=true`; trước khi bật, operator phải xác nhận cả hai query đều trả về 0 dòng. Khi cờ bật, user không có `role_id` bị từ chối mặc định. Dual-write tiếp tục kể cả sau khi bật cờ.
 
 ## Nguồn sự thật cho permission key — đã chốt
 
