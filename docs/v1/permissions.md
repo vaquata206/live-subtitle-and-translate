@@ -1,6 +1,6 @@
 # Role và quyền V1
 
-**Trạng thái:** mô hình đề xuất để chốt; chưa triển khai code.
+**Trạng thái:** mô hình đã chốt. Catalog permission typed, có version nằm trong `packages/db/src/permissions.ts`; DB lưu bản seed và các gán role-permission.
 
 ## Tách ba lớp quyết định
 

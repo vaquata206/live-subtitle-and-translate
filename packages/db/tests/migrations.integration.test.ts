@@ -1,0 +1,244 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { migrate } from 'drizzle-orm/postgres-js/migrator';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { defaultRolePermissions, PERMISSION_CATALOG_VERSION, permissionCatalog } from '../src/permissions';
+import { createTemporaryDatabase } from './helpers/temporary-database';
+import { createMigrationFolderThrough } from './helpers/migration-folder';
+import { readPermissionMatrixDefaults } from './helpers/permission-matrix';
+
+describe('database migrations (integration)', () => {
+  let temporaryDatabase: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
+  let client: ReturnType<typeof postgres> | undefined;
+
+  beforeAll(async () => {
+    temporaryDatabase = await createTemporaryDatabase();
+    client = postgres(temporaryDatabase.url, { max: 1, prepare: false });
+    const db = drizzle(client);
+
+    try {
+      await client.unsafe(readFileSync(resolve(import.meta.dirname, '../sql/000_extensions.sql'), 'utf8'));
+      await migrate(db, { migrationsFolder: resolve(import.meta.dirname, '../drizzle') });
+    } catch (error) {
+      try {
+        await client.end();
+      } finally {
+        client = undefined;
+        await temporaryDatabase.cleanup();
+        temporaryDatabase = undefined;
+      }
+      throw error;
+    }
+  });
+
+  afterAll(async () => {
+    try {
+      await client?.end();
+    } finally {
+      client = undefined;
+      await temporaryDatabase?.cleanup();
+      temporaryDatabase = undefined;
+    }
+  });
+
+  it('applies every checked-in migration to an empty database', async () => {
+    if (!client) throw new Error('Migration database was not initialized');
+
+    const rows = await client.unsafe<[{ users_table: string | null; user_role_enum: boolean }]>(`
+      SELECT
+        to_regclass('public.users')::text AS users_table,
+        EXISTS (
+          SELECT 1 FROM pg_type
+          WHERE typname = 'user_role' AND typtype = 'e'
+        ) AS user_role_enum
+    `);
+
+    expect(rows[0]?.users_table).toBe('users');
+    expect(rows[0]?.user_role_enum).toBe(true);
+  });
+});
+
+describe('role schema upgrade (integration)', () => {
+  let temporaryDatabase: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
+  let migrationSubset: Awaited<ReturnType<typeof createMigrationFolderThrough>> | undefined;
+  let client: ReturnType<typeof postgres> | undefined;
+
+  const migrationsFolder = resolve(import.meta.dirname, '../drizzle');
+  const fixtureUsers = [
+    { id: '00000000-0000-4000-8000-000000000001', email: 'role-user@example.test', role: 'user' },
+    { id: '00000000-0000-4000-8000-000000000002', email: 'role-admin@example.test', role: 'admin' },
+  ] as const;
+
+  beforeAll(async () => {
+    temporaryDatabase = await createTemporaryDatabase();
+    client = postgres(temporaryDatabase.url, { max: 1, prepare: false });
+    const db = drizzle(client);
+
+    try {
+      await client.unsafe(readFileSync(resolve(import.meta.dirname, '../sql/000_extensions.sql'), 'utf8'));
+      migrationSubset = await createMigrationFolderThrough(migrationsFolder, '0001_curly_wallow');
+      await migrate(db, { migrationsFolder: migrationSubset.folder });
+
+      await client.unsafe(
+        `INSERT INTO users (id, email, role) VALUES ($1, $2, $3::user_role), ($4, $5, $6::user_role)`,
+        [
+          fixtureUsers[0].id,
+          fixtureUsers[0].email,
+          fixtureUsers[0].role,
+          fixtureUsers[1].id,
+          fixtureUsers[1].email,
+          fixtureUsers[1].role,
+        ],
+      );
+
+      await migrate(db, { migrationsFolder });
+    } catch (error) {
+      try {
+        await client.end();
+      } finally {
+        client = undefined;
+        await migrationSubset?.cleanup();
+        migrationSubset = undefined;
+        await temporaryDatabase.cleanup();
+        temporaryDatabase = undefined;
+      }
+      throw error;
+    }
+  }, 120_000);
+
+  afterAll(async () => {
+    try {
+      await client?.end();
+    } finally {
+      client = undefined;
+      await migrationSubset?.cleanup();
+      migrationSubset = undefined;
+      await temporaryDatabase?.cleanup();
+      temporaryDatabase = undefined;
+    }
+  });
+
+  it('backfills existing user/admin records and retains the legacy role column', async () => {
+    if (!client) throw new Error('Upgrade database was not initialized');
+
+    const rows = await client.unsafe<
+      { id: string; role: string; role_id: string | null; role_key: string | null; is_system: boolean | null }[]
+    >(
+      `
+      SELECT u.id, u.role::text AS role, u.role_id, r.key AS role_key, r.is_system
+      FROM users AS u
+      LEFT JOIN roles AS r ON r.id = u.role_id
+      WHERE u.id IN ($1, $2)
+      ORDER BY u.id
+    `,
+      [fixtureUsers[0].id, fixtureUsers[1].id],
+    );
+
+    expect(rows).toEqual([
+      expect.objectContaining({ id: fixtureUsers[0].id, role: 'user', role_key: 'user', is_system: true }),
+      expect.objectContaining({ id: fixtureUsers[1].id, role: 'admin', role_key: 'admin', is_system: true }),
+    ]);
+    expect(rows.every((row) => row.role_id !== null)).toBe(true);
+  });
+
+  it('keeps the role key unique and makes role_id nullable, indexed, and delete-restricted', async () => {
+    if (!client) throw new Error('Upgrade database was not initialized');
+
+    const constraints = await client.unsafe<{ constraint_name: string; delete_action: string | null }[]>(`
+      SELECT conname AS constraint_name,
+        CASE WHEN contype = 'f' THEN confdeltype::text ELSE NULL END AS delete_action
+      FROM pg_constraint
+      WHERE conname IN ('roles_key_unique', 'users_role_id_roles_id_fk')
+      ORDER BY conname
+    `);
+    const index = await client.unsafe<{ index_name: string | null }[]>(`
+      SELECT to_regclass('public.users_role_id_idx')::text AS index_name
+    `);
+    const nullable = await client.unsafe<{ is_nullable: string }[]>(`
+      SELECT is_nullable
+      FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'role_id'
+    `);
+
+    expect(constraints).toEqual([
+      { constraint_name: 'roles_key_unique', delete_action: null },
+      { constraint_name: 'users_role_id_roles_id_fk', delete_action: 'r' },
+    ]);
+    expect(index[0]?.index_name).toBe('users_role_id_idx');
+    expect(nullable[0]?.is_nullable).toBe('YES');
+  });
+
+  it('seeds catalog permissions and role grants exactly as documented', async () => {
+    if (!client) throw new Error('Upgrade database was not initialized');
+
+    const catalogRows = await client.unsafe<{ key: string; description: string; catalog_version: number }[]>(`
+      SELECT key, description, catalog_version FROM permissions ORDER BY key
+    `);
+    const codeCatalogRows = Object.entries(permissionCatalog)
+      .map(([key, description]) => ({ key, description, catalog_version: PERMISSION_CATALOG_VERSION }))
+      .sort((left, right) => left.key.localeCompare(right.key));
+    expect(catalogRows).toEqual(codeCatalogRows);
+
+    const grants = await client.unsafe<{ role_key: string; permission_key: string }[]>(`
+      SELECT r.key AS role_key, rp.permission_key
+      FROM role_permissions AS rp
+      JOIN roles AS r ON r.id = rp.role_id
+      ORDER BY r.key, rp.permission_key
+    `);
+    const matrix = readPermissionMatrixDefaults();
+    expect([...defaultRolePermissions.user].sort()).toEqual(matrix.user);
+    expect([...defaultRolePermissions.admin].sort()).toEqual(matrix.admin);
+    const expectedGrants = (['admin', 'user'] as const)
+      .flatMap((roleKey) =>
+        matrix[roleKey].map((permissionKey) => ({ role_key: roleKey, permission_key: permissionKey })),
+      )
+      .sort(
+        (left, right) =>
+          left.role_key.localeCompare(right.role_key) || left.permission_key.localeCompare(right.permission_key),
+      );
+    expect(grants).toEqual(expectedGrants);
+  });
+
+  it('can rerun seed and backfill SQL without duplicates and fills a newly null role_id', async () => {
+    if (!client) throw new Error('Upgrade database was not initialized');
+
+    const getSeedSnapshot = async () => {
+      const roles = await client!.unsafe<{ key: string; name: string; is_system: boolean }[]>(`
+        SELECT key, name, is_system FROM roles ORDER BY key
+      `);
+      const permissions = await client!.unsafe<{ key: string; description: string; catalog_version: number }[]>(`
+        SELECT key, description, catalog_version FROM permissions ORDER BY key
+      `);
+      const grants = await client!.unsafe<{ role_key: string; permission_key: string }[]>(`
+        SELECT r.key AS role_key, rp.permission_key
+        FROM role_permissions AS rp
+        JOIN roles AS r ON r.id = rp.role_id
+        ORDER BY r.key, rp.permission_key
+      `);
+      return { roles, permissions, grants };
+    };
+    const initialSeed = await getSeedSnapshot();
+    const seedSql = readFileSync(resolve(migrationsFolder, '0003_seed_builtin_roles_permissions.sql'), 'utf8');
+
+    await client.unsafe(seedSql);
+    expect(await getSeedSnapshot()).toEqual(initialSeed);
+
+    await client.unsafe('UPDATE users SET role_id = NULL WHERE id = $1', [fixtureUsers[0].id]);
+    await client.unsafe(seedSql);
+
+    const backfilled = await client.unsafe<{ role_id: string | null; role_key: string | null }[]>(
+      `
+      SELECT u.role_id, r.key AS role_key
+      FROM users AS u
+      LEFT JOIN roles AS r ON r.id = u.role_id
+      WHERE u.id = $1
+    `,
+      [fixtureUsers[0].id],
+    );
+    expect(backfilled[0]).toEqual(expect.objectContaining({ role_key: 'user' }));
+    expect(backfilled[0]?.role_id).not.toBeNull();
+    expect(await getSeedSnapshot()).toEqual(initialSeed);
+  });
+});

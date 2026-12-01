@@ -29,18 +29,52 @@ const updatedAt = () =>
 
 export const userRole = pgEnum('user_role', ['user', 'admin']);
 
-export const users = pgTable('users', {
+export const roles = pgTable('roles', {
   id: uuid('id').primaryKey().defaultRandom(),
-  email: text('email').notNull().unique(),
-  emailVerified: timestamp('email_verified', { withTimezone: true }),
-  name: text('name'),
-  image: text('image'),
-  passwordHash: text('password_hash'),
-  role: userRole('role').notNull().default('user'),
-  locale: text('locale').notNull().default('vi'),
+  key: text('key').notNull().unique(),
+  name: text('name').notNull(),
+  isSystem: boolean('is_system').notNull().default(false),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+/** Database mirror of the versioned, code-owned permission catalog. */
+export const permissions = pgTable('permissions', {
+  key: text('key').primaryKey(),
+  description: text('description').notNull(),
+  catalogVersion: integer('catalog_version').notNull(),
+});
+
+export const rolePermissions = pgTable(
+  'role_permissions',
+  {
+    roleId: uuid('role_id')
+      .notNull()
+      .references(() => roles.id, { onDelete: 'cascade' }),
+    permissionKey: text('permission_key')
+      .notNull()
+      .references(() => permissions.key, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.roleId, t.permissionKey] })],
+);
+
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    email: text('email').notNull().unique(),
+    emailVerified: timestamp('email_verified', { withTimezone: true }),
+    name: text('name'),
+    image: text('image'),
+    passwordHash: text('password_hash'),
+    role: userRole('role').notNull().default('user'),
+    roleId: uuid('role_id').references(() => roles.id, { onDelete: 'restrict' }),
+    locale: text('locale').notNull().default('vi'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('users_role_id_idx').on(t.roleId)],
+);
 
 export const accounts = pgTable(
   'accounts',

@@ -10,6 +10,7 @@
     "start": "next start --port 3000",
     "typecheck": "tsc --noEmit && corepack pnpm test:e2e:typecheck",
     "lint": "eslint . --ignore-pattern \"playwright-report/**\" --ignore-pattern \"test-results/**\"",
+    "test": "vitest run",
     "test:e2e:install": "playwright install chromium --no-shell",
     "test:e2e": "playwright test",
     "test:e2e:typecheck": "tsc --ignoreConfig --noEmit --strict --skipLibCheck --types node --target ES2022 --module NodeNext --moduleResolution NodeNext playwright.config.ts e2e/landing.spec.ts"
@@ -36,6 +37,7 @@
     "@types/react-dom": "^19.3.0",
     "eslint": "^9.39.0",
     "tailwindcss": "^4.3.4",
-    "typescript": "~6.0.3"
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.0"
   }
 }

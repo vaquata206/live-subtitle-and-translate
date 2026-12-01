@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { and, createDb, eq, gt, isNull, schema, type Database } from '@lst/db';
+import { createGoogleUserValues } from './google-registration';
 
 const { accounts, users, webSessions } = schema;
 export const SESSION_COOKIE = 'lst_web_session';
@@ -93,12 +94,7 @@ export async function findOrCreateGoogleUser(profile: {
     if (!userId) {
       const [inserted] = await tx
         .insert(users)
-        .values({
-          email: profile.email,
-          emailVerified: new Date(),
-          name: profile.name,
-          image: profile.picture,
-        })
+        .values(createGoogleUserValues(profile))
         .onConflictDoNothing({ target: users.email })
         .returning({ id: users.id });
 

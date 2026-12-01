@@ -2,24 +2,41 @@
 
 Mỗi mục dưới đây là **một PR độc lập**. Các PR không được bỏ test denied-path cho permission/entitlement. Mọi migration sinh bằng `corepack pnpm --filter @lst/db db:generate`; không sửa migration đã áp dụng bằng tay. Chiến lược ưu tiên additive/backfill; không drop cột `users.role` enum trong V1 rollout đầu.
 
-## PR 1 — Role schema tương thích
+## PR 1a — Harness kiểm thử migration
+
+**Mục tiêu:** thiết lập Vitest integration harness an toàn cho migration DB.
+
+**Chấp nhận được khi:**
+
+- Có `packages/db/tests` và script riêng `test:integration`.
+- Harness tạo database tên ngẫu nhiên, chỉ chạy khi host là `localhost`/loopback và tên database có tiền tố `test`; luôn xóa database tạm trong nhánh `finally`, kể cả khi test lỗi.
+- Fixture chỉ dùng dữ liệu giả.
+- PR này kiểm tra áp toàn bộ migration hiện có lên database trống. Harness hỗ trợ dừng tại migration N-1 để PR 1b có thể chèn fixture giả rồi áp migration N.
+
+**Quay lại:** bỏ harness và script riêng; không thay đổi schema hay database ngoài database test tạm.
+
+## PR 1b — Role schema tương thích
+
+**Phụ thuộc:** PR 1a; nguồn sự thật permission key đã chốt trong `decisions.md`.
 
 **Mục tiêu:** bổ sung bảng role/permission và liên kết user-role mà chưa làm hỏng app cũ.
 
 **Chấp nhận được khi:**
 
-- Có role hệ thống `user/admin` với stable key; seed lặp lại an toàn.
-- `users.role_id` nullable có FK/index; mọi user hiện tại được backfill đúng theo enum cũ.
-- Hướng dẫn vận hành nêu rõ operator gán user đầu tiên thành admin trực tiếp trong DB sau đăng ký; không tạo bootstrap UI.
+- Có role hệ thống `user/admin`, `is_system`, key ổn định unique; seed theo key lặp lại an toàn.
+- Có bảng role/permission; permission key được seed từ nguồn catalog đã chốt và seed khớp ma trận role × quyền trong `permissions.md`.
+- `users.role_id` nullable có FK `ON DELETE RESTRICT` và index; mọi user hiện tại được backfill đúng theo enum cũ, idempotent.
 - Cột enum `users.role` và enum PostgreSQL cũ vẫn còn; dữ liệu hiện có không bị xóa/đổi tên.
-- Có quy tắc giữ role admin cuối cùng và role built-in không thể xóa ở tầng domain/API sau rollout.
-- Hướng dẫn vận hành nêu rõ operator gán user đầu tiên thành admin trực tiếp trong DB sau đăng ký; không tạo bootstrap UI.
+- Runbook có SQL trong transaction, dùng dữ liệu giả làm ví dụ để operator gán admin đầu tiên; không thêm UI bootstrap.
+- PR description/runbook nêu lệnh sao lưu trước migration (ví dụ `pg_dump --format=custom --file=<backup-file> <database>`), lệnh áp migration (`corepack pnpm --filter @lst/db db:migrate`) và kế hoạch quay lại. Quay lại bằng app đọc enum cũ; giữ schema/data mới, không chạy down migration xóa dữ liệu.
 
-**Test bắt buộc:** migration trên DB mới; upgrade từ schema hiện tại có cả user/admin; backfill/re-run idempotent; rollback ứng dụng cũ đọc cột enum.
+**Test bắt buộc:** upgrade test bắt đầu ở migration N-1, chèn fixture giả có cả `user` và `admin`, rồi áp migration N; kiểm tra seed/backfill chạy lặp an toàn, dữ liệu khớp và app cũ vẫn đọc enum. Harness từ PR 1a chỉ chạy trên database test tạm được bảo vệ bởi kiểm tra host/name.
 
-**Dự kiến chạm:** `packages/db/src/schema.ts`, migration mới trong `packages/db/drizzle/`, `packages/db/tests/`.
+`ON DELETE RESTRICT` chỉ ngăn xóa role đang được `users.role_id` tham chiếu; nó không ngăn xóa role hệ thống chưa có user. Kiểm soát role hệ thống và test denied-path thuộc PR 3.
 
-**Quay lại:** rollback app sang đọc enum cũ; giữ bảng/cột mới để tránh mất mapping. Không chạy down migration drop cột/bảng. Việc dọn enum/cột là PR riêng cần phê duyệt.
+**Dự kiến chạm:** `packages/db/src/schema.ts`, `packages/db/src/permissions.ts`, migration mới trong `packages/db/drizzle/`, `packages/db/tests/`, `docs/v1/role-runbook.md`.
+
+**Quay lại:** operator cần sao lưu DB trước lệnh migration. Nếu rollback, chuyển app về đọc enum cũ, giữ bảng/cột mới và mapping; không chạy down migration drop cột/bảng. Việc xóa enum/cột legacy chỉ được xem xét trong task contract riêng có phê duyệt.
 
 ## PR 2 — Permission catalog và server resolver
 
@@ -33,6 +50,7 @@ Mỗi mục dưới đây là **một PR độc lập**. Các PR không được
 - Custom role/user không nhận bypass package chỉ vì có quyền quản trị.
 - Chỉ được delegate permission mà actor đang có; `roles.manage` không cho cấu hình/cấp permission ngoài tập quyền delegate được.
 - Đăng ký OAuth không nhận role từ client; luôn gán `user`.
+- Resolver vẫn đọc `users.role` legacy; chưa bật đọc `role_id`.
 
 **Test bắt buộc:** matrix role × permission; user bị deny; admin feature/quota pass; custom role không bypass; role unknown deny; đăng ký giả mạo `admin` vẫn ra `user`.
 
@@ -44,6 +62,8 @@ Mỗi mục dưới đây là **một PR độc lập**. Các PR không được
 
 **Mục tiêu:** actor có `roles.manage` quản lý role tùy chỉnh, cấu hình permission role user/custom; actor có `users.assign_role` gán role.
 
+PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi thao tác đổi role hiện có. Bất kỳ PR nào bật đọc `role_id` phải phụ thuộc PR 3, qua hai SQL gate trong `decisions.md`, rồi bật bằng cờ cấu hình có thể tắt ngay.
+
 **Chấp nhận được khi:**
 
 - Chỉ actor được phép mới tạo role hoặc gán permission.
@@ -51,6 +71,7 @@ Mỗi mục dưới đây là **một PR độc lập**. Các PR không được
 - Không self-escalate; không gán quyền vượt khả năng delegate.
 - Không thể demote/vô hiệu hóa admin cuối cùng; thao tác đồng thời vẫn để lại admin.
 - Thay đổi role/permission ghi audit bằng actor ID, target ID, action và danh sách key; không ghi email/secret.
+- **Chặn xoá/sửa role hệ thống + test denied-path.** Test bao gồm cả sửa và xóa; `ON DELETE RESTRICT` ở DB không thay thế kiểm tra này.
 
 **Test bắt buộc:** allowed/denied API, update permissions, assign role, last-admin invariant với race/concurrency, built-in immutability, audit success.
 
@@ -148,7 +169,9 @@ Mỗi mục dưới đây là **một PR độc lập**. Các PR không được
 
 ## Điều kiện thứ tự
 
-- PR 1 phải triển khai tương thích và giữ enum/cột cũ; không drop/rename data.
+- Thứ tự triển khai: PR tài liệu (bước 0), PR 1a (harness), PR 1b (schema/migration); dừng chờ duyệt sau từng PR.
+- PR 1b và các PR sau giữ enum/cột cũ; không drop/rename dữ liệu. Không ngừng dual-write cho đến task contract riêng.
+- PR 3 dual-write cả tạo user mới và đổi role; PR bật đọc `role_id` phụ thuộc PR 3 và chỉ bật sau hai SQL gate trong `decisions.md`, bằng cờ cấu hình có thể tắt ngay.
 - PR 4 phải luôn chặn admin đọc content meeting của owner khác.
 - PR 5 phải xác định source ingest thật; hiện realtime main dùng `denyAllDeps`.
 - PR 6 cần PR 5; units và kỳ báo cáo được định nghĩa trong `usage-metrics.md`.

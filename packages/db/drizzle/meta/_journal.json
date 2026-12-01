@@ -15,6 +15,20 @@
       "when": 1795168252099,
       "tag": "0001_curly_wallow",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795858142313,
+      "tag": "0002_roles_permissions_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795858150323,
+      "tag": "0003_seed_builtin_roles_permissions",
+      "breakpoints": true
     }
   ]
 }
