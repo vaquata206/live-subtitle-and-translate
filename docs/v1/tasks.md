@@ -173,6 +173,6 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - PR 1b và các PR sau giữ enum/cột cũ; không drop/rename dữ liệu. Không ngừng dual-write cho đến task contract riêng.
 - PR 3 dual-write cả tạo user mới và đổi role; PR bật đọc `role_id` phụ thuộc PR 3 và chỉ bật sau hai SQL gate trong `decisions.md`, bằng cờ cấu hình có thể tắt ngay.
 - PR 4 phải luôn chặn admin đọc content meeting của owner khác.
-- PR 5 phải xác định source ingest thật; hiện realtime main dùng `denyAllDeps`.
+- PR 5 ingest qua WebSocket `/v1/publish`; token opaque 1 giờ được cấp sau khi kiểm tra entitlement, event có sequence bền vững trong PostgreSQL.
 - PR 6 cần PR 5; units và kỳ báo cáo được định nghĩa trong `usage-metrics.md`.
 - PR 7/8 chỉ hiển thị trạng thái mà API server thực sự hỗ trợ.

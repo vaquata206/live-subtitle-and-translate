@@ -5,7 +5,7 @@ import { z } from 'zod';
  * Bump PROTOCOL_VERSION on breaking changes; the server must accept MIN_SUPPORTED_PROTOCOL..PROTOCOL_VERSION
  * because installed extensions update later than the server.
  */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MIN_SUPPORTED_PROTOCOL = 1;
 
 export const LIMITS = {
@@ -33,6 +33,8 @@ export const HelloMessage = z.object({
   token: z.string().min(1).max(4096),
   /** Resume an existing meeting; omitted to create a new one. */
   meetingId: z.uuid().optional(),
+  /** Stable extension-local ID used to make first-time creation retry-safe. */
+  clientMeetingId: z.string().min(1).max(64).optional(),
   /** Last sequence number the client believes the server acknowledged. */
   resumeFromSeq: seq.optional(),
   meeting: z
@@ -90,6 +92,38 @@ export const SummaryLiveEvent = z.object({
   lang: langCode,
 });
 
+const referenceList = z.object({ text: z.string(), refs: z.array(z.number().int().nonnegative()) });
+const minutesDocument = z.object({
+  title: z.string(),
+  date: z.number().int().positive(),
+  durationMinutes: z.number().nonnegative(),
+  participants: z.array(z.string()),
+  summary: z.string(),
+  topics: z.array(
+    z.object({ title: z.string(), points: z.array(z.string()), refs: z.array(z.number().int().nonnegative()) }),
+  ),
+  decisions: z.array(referenceList),
+  actionItems: z.array(
+    z.object({ task: z.string(), owner: z.string(), due: z.string(), refs: z.array(z.number().int().nonnegative()) }),
+  ),
+  openQuestions: z.array(z.string()),
+  nextSteps: z.array(z.string()),
+});
+
+export const MinutesUpdateEvent = z.object({
+  type: z.literal('minutes.update'),
+  ...sequenced,
+  minutes: minutesDocument,
+  meta: z.object({
+    provider: z.string(),
+    model: z.string(),
+    template: z.string(),
+    language: langCode,
+    generatedAt: z.number().int().positive(),
+    edited: z.boolean(),
+  }),
+});
+
 export const MeetingMetaEvent = z.object({
   type: z.literal('meeting.meta'),
   ...sequenced,
@@ -108,6 +142,7 @@ export const PublisherEvent = z.discriminatedUnion('type', [
   SegmentInterimEvent,
   SpeakerRenameEvent,
   SummaryLiveEvent,
+  MinutesUpdateEvent,
   MeetingMetaEvent,
   MeetingEndEvent,
 ]);
@@ -119,6 +154,7 @@ export const PublisherMessage = z.discriminatedUnion('type', [
   SegmentInterimEvent,
   SpeakerRenameEvent,
   SummaryLiveEvent,
+  MinutesUpdateEvent,
   MeetingMetaEvent,
   MeetingEndEvent,
   z.object({ type: z.literal('ping'), at: z.number() }),

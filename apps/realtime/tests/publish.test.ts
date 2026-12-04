@@ -114,6 +114,15 @@ describe('realtime publish endpoint', () => {
     expect(await c.next()).toMatchObject({ type: 'error', code: 'unauthorized' });
   });
 
+  it('continues accepting the minimum supported protocol version', async () => {
+    const { deps } = fakeDeps();
+    const c = connect(await start(deps));
+    await c.open;
+    c.send(hello({ protocol: 1 }));
+    expect(await c.next()).toMatchObject({ type: 'welcome', serverProtocol: PROTOCOL_VERSION });
+    c.ws.close();
+  });
+
   it('reports invalid messages without closing, and times out silent clients', async () => {
     const { deps } = fakeDeps();
     const url = await start(deps);

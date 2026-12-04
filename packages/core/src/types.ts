@@ -23,6 +23,10 @@ export interface SessionMeta {
 }
 
 export interface Session extends SessionMeta {
+  /** Server assigned UUID used when this local session is synced to the web platform. */
+  remoteMeetingId?: string;
+  /** Highest publisher sequence acknowledged by the realtime server. */
+  publishSeq?: number;
   segments: Segment[];
   speakerNames: Record<number, string>;
   sourceLanguage: string;

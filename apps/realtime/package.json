@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@fastify/websocket": "^11.3.7",
+    "@lst/db": "workspace:*",
     "@lst/entitlements": "workspace:*",
     "@lst/protocol": "workspace:*",
     "fastify": "^5.12.8"

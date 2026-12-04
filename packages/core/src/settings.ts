@@ -4,6 +4,8 @@ export type SummarizerId = 'openai-compatible' | 'chrome-prompt';
 export type MinutesTemplateId = 'standard' | 'brief' | 'standup' | 'interview' | 'lecture';
 
 export interface Settings {
+  realtimeUrl: string;
+  realtimeAccessToken: string;
   sttProvider: SttProviderId;
   deepgramApiKey: string;
   deepgramModel: string;
@@ -36,6 +38,8 @@ export interface UiPrefs {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  realtimeUrl: '',
+  realtimeAccessToken: '',
   sttProvider: 'deepgram',
   deepgramApiKey: '',
   deepgramModel: 'nova-3',

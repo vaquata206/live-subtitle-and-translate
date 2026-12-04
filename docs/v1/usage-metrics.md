@@ -27,7 +27,8 @@
 
 ## Chống ghi trùng và nhất quán
 
-- `usage_events` hiện có `kind`, `qty real`, `user_id`, `meeting_id`, `at`, nhưng chưa có source event/idempotency key. Thêm key ổn định và unique constraint trước khi bật writer; không sửa migration đã áp dụng bằng tay.
+- `usage_events.source_event_key` là nullable để giữ event legacy và có unique index để retry của writer mới không cộng trùng. Event không có key chỉ được dùng cho dữ liệu cũ; writer mới phải cung cấp key.
+- Chưa có writer ghi usage của managed STT/LLM. Không suy ra usage từ STT/LLM chạy trong extension; STT local không được tính.
 - STT: event lưu số giây thực tế; source key là ID interval ổn định, gắn với session ID và thứ tự/định danh interval. Dùng interval ID thay vì chỉ session ID để có thể ghi nhiều đoạn độc lập trong cùng phiên và retry từng đoạn mà không cộng trùng. Retry cùng interval không cộng trùng; interval mới trong cùng session được tính riêng.
 - LLM: chỉ ghi `total_tokens`; source key gắn với logical invocation/job, không chỉ attempt number.
 - Cuộc họp: primary key `meetings.id` là đơn vị đếm; resume không tăng meeting count.

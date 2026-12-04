@@ -30,7 +30,7 @@ Sau khi đăng nhập, người dùng vào `/app`, một khu vực quản trị 
 - Tìm kiếm toàn văn, export hoặc chia sẻ nâng cao ngoài các feature key và entitlement đã có. Viewer/share cơ bản dùng các bảng/feature hiện có vẫn nằm trong V1.
 - Xóa dữ liệu cuộc họp, migration xóa cột role cũ, hoặc thay đổi ngược không có kế hoạch khôi phục.
 
-> **Điều kiện dữ liệu:** bảng cuộc họp, phụ đề, bản dịch, biên bản, usage và audit đã có trong schema, nhưng ứng dụng hiện chưa có luồng truy vấn web; realtime đang dùng `denyAllDeps`, và chưa tìm thấy writer cho usage/audit. V1 phải bổ sung đường ghi/đọc thực tế; không được trình bày số liệu mẫu như dữ liệu thật.
+> **Điều kiện dữ liệu:** persistence meeting/content hiện đi qua WebSocket realtime và API owner/share; không dùng số liệu mẫu. Chưa có writer usage cho STT/LLM managed hoặc writer audit tổng quát; STT/LLM chạy local không được tính như usage server.
 
 ## Thuật ngữ
 

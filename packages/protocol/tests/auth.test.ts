@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { AssignRoleSchema, CreateRoleSchema, UpdateRoleSchema } from '../src/auth';
+import {
+  AssignRoleSchema,
+  CreateRoleSchema,
+  MeetingShareUpdateSchema,
+  PublicMeetingContentRequestSchema,
+  UpdateRoleSchema,
+} from '../src/auth';
 
 describe('role administration schemas', () => {
+  it('requires a separate six digit or longer PIN for meeting shares', () => {
+    expect(MeetingShareUpdateSchema.safeParse({ pin: '123456' }).success).toBe(true);
+    expect(PublicMeetingContentRequestSchema.safeParse({ pin: '12345' }).success).toBe(false);
+  });
   it('accepts a role with known delegated permissions', () => {
     expect(
       CreateRoleSchema.safeParse({ name: 'Điều phối', permissions: ['users.read', 'meetings.list.own'] }).success,

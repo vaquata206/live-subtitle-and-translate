@@ -12,6 +12,7 @@ import {
   real,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -163,6 +164,22 @@ export const deviceRefreshTokens = pgTable(
   ],
 );
 
+/** Short-lived opaque credentials used only by the extension's realtime publisher. */
+export const extensionAccessTokens = pgTable(
+  'extension_access_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('extension_access_tokens_user_expiry_idx').on(t.userId, t.expiresAt)],
+);
+
 // ---------- Plans & entitlements ----------
 
 export const plans = pgTable('plans', {
@@ -262,9 +279,13 @@ export const usageEvents = pgTable(
     meetingId: uuid('meeting_id'),
     kind: text('kind').notNull(),
     qty: real('qty').notNull(),
+    sourceEventKey: text('source_event_key'),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('usage_events_user_at_idx').on(t.userId, t.at)],
+  (t) => [
+    index('usage_events_user_at_idx').on(t.userId, t.at),
+    uniqueIndex('usage_events_source_event_key_uidx').on(t.sourceEventKey),
+  ],
 );
 
 // ---------- Meetings ----------
@@ -278,6 +299,7 @@ export const meetings = pgTable(
     ownerId: uuid('owner_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    clientMeetingId: text('client_meeting_id'),
     title: text('title').notNull(),
     sourceUrl: text('source_url'),
     platform: text('platform'),
@@ -293,6 +315,7 @@ export const meetings = pgTable(
   (t) => [
     index('meetings_owner_started_idx').on(t.ownerId, t.startedAt.desc()),
     index('meetings_retention_idx').on(t.retentionUntil),
+    uniqueIndex('meetings_owner_client_id_uidx').on(t.ownerId, t.clientMeetingId),
   ],
 );
 

@@ -12,6 +12,7 @@ import { newId } from '@lst/core/id';
 import { applyFinalSegment, applyTranslation, createSession, renameSpeaker } from '@lst/core/transcript/session';
 import type { CaptureState, CaptureStatus } from '@lst/core/types';
 import { sessionStore } from './store';
+import { closePublisher, connectPublisher, hasPublisher, publishEvent } from './publisher';
 
 const STATE_KEY = 'captureState';
 const OFFSCREEN_PATH = 'offscreen/index.html';
@@ -43,6 +44,17 @@ async function updateBadge(state: CaptureState) {
 }
 
 const isActive = (s: CaptureState) => ACTIVE.includes(s.status);
+
+async function publishWithReconnect(
+  session: NonNullable<Awaited<ReturnType<typeof sessionStore.get>>>,
+  event: Parameters<typeof publishEvent>[1],
+) {
+  if (!hasPublisher(session.id) && session.remoteMeetingId) {
+    await connectPublisher(session, await loadSettings()).catch(() => undefined);
+  }
+  if (hasPublisher(session.id)) await publishEvent(session.id, event).catch(() => undefined);
+  if (session.endedAt && hasPublisher(session.id)) await closePublisher(session.id);
+}
 
 // ---------- Offscreen document ----------
 
@@ -140,6 +152,7 @@ async function startCapture(tabId: number): Promise<BackgroundResponses['START_C
   });
   await sessionStore.create(session);
   await setState({ sessionId: session.id });
+  void connectPublisher(session, settings).catch(() => undefined);
 
   try {
     await ensureOffscreen();
@@ -168,7 +181,13 @@ async function startCapture(tabId: number): Promise<BackgroundResponses['START_C
 
 async function finishSession(sessionId: string | undefined) {
   if (!sessionId) return;
-  await sessionStore.update(sessionId, (s) => (s.endedAt ? s : { ...s, endedAt: Date.now() }));
+  const before = await sessionStore.get(sessionId);
+  const endedAt = before?.endedAt ?? Date.now();
+  const session = await sessionStore.update(sessionId, (s) => (s.endedAt ? s : { ...s, endedAt }));
+  if (session?.remoteMeetingId && !before?.endedAt) {
+    await publishWithReconnect(session, { type: 'meeting.end', endedAt });
+  }
+  await closePublisher(sessionId);
 }
 
 let stopping: Promise<void> | null = null;
@@ -222,7 +241,19 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
       return { ok: true };
     case 'RENAME_SPEAKER': {
       const session = await sessionStore.update(msg.sessionId, (s) => renameSpeaker(s, msg.speaker, msg.name));
-      if (session) broadcast({ type: 'SESSION_UPDATED', session });
+      if (session) {
+        broadcast({ type: 'SESSION_UPDATED', session });
+        if (session.remoteMeetingId && !hasPublisher(session.id)) {
+          void connectPublisher(session, await loadSettings())
+            .then(() => {
+              if (session.endedAt) return closePublisher(session.id);
+            })
+            .catch(() => undefined);
+          return { session };
+        }
+        const name = session.speakerNames[msg.speaker];
+        if (name) void publishWithReconnect(session, { type: 'speaker.rename', speaker: msg.speaker, name });
+      }
       return { session };
     }
     case 'UPDATE_SUMMARY': {
@@ -230,7 +261,28 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
         ...s,
         summary: { ...s.summary, ...msg.patch },
       }));
-      if (session) broadcast({ type: 'SESSION_UPDATED', session });
+      if (session) {
+        broadcast({ type: 'SESSION_UPDATED', session });
+        if (session.remoteMeetingId && !hasPublisher(session.id)) {
+          void connectPublisher(session, await loadSettings()).catch(() => undefined);
+          return { session };
+        }
+        if (session.summary?.live) {
+          void publishWithReconnect(session, {
+            type: 'summary.live',
+            text: session.summary.live.text,
+            upToSegment: session.summary.live.upToSegment,
+            lang: session.summary.live.language,
+          });
+        }
+        if (session.summary?.minutes && session.summary.minutesMeta) {
+          void publishWithReconnect(session, {
+            type: 'minutes.update',
+            minutes: session.summary.minutes,
+            meta: session.summary.minutesMeta,
+          });
+        }
+      }
       return { session };
     }
   }
@@ -249,10 +301,35 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
       return;
     }
     case 'SEGMENT_FINAL':
-      await sessionStore.update(ev.sessionId, (s) => applyFinalSegment(s, ev.segment));
+      await sessionStore
+        .update(ev.sessionId, (s) => applyFinalSegment(s, ev.segment))
+        .then((session) => {
+          if (session)
+            void publishWithReconnect(session, {
+              type: 'segment.final',
+              segment: {
+                id: ev.segment.id,
+                speaker: ev.segment.speaker,
+                text: ev.segment.text,
+                start: ev.segment.start,
+                end: ev.segment.end,
+                ...(ev.segment.language ? { lang: ev.segment.language } : {}),
+              },
+            });
+        });
       return;
     case 'SEGMENT_TRANSLATED':
-      await sessionStore.update(ev.sessionId, (s) => applyTranslation(s, ev.id, ev.translation, ev.error));
+      await sessionStore
+        .update(ev.sessionId, (s) => applyTranslation(s, ev.id, ev.translation, ev.error))
+        .then((session) => {
+          if (session && ev.translation)
+            void publishWithReconnect(session, {
+              type: 'segment.translation',
+              id: ev.id,
+              lang: session.targetLanguage,
+              text: ev.translation,
+            });
+        });
       return;
     default:
       return;

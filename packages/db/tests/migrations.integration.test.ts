@@ -58,6 +58,62 @@ describe('database migrations (integration)', () => {
     expect(rows[0]?.users_table).toBe('users');
     expect(rows[0]?.user_role_enum).toBe(true);
   });
+
+  it('creates additive persistence and retry keys for PR5', async () => {
+    if (!client) throw new Error('Migration database was not initialized');
+    const columns = await client.unsafe<{ table_name: string; column_name: string }[]>(`
+      SELECT table_name, column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND (
+        (table_name = 'usage_events' AND column_name = 'source_event_key') OR
+        (table_name = 'extension_access_tokens' AND column_name IN ('token_hash', 'expires_at', 'revoked_at')) OR
+        (table_name = 'meetings' AND column_name = 'client_meeting_id')
+      ) ORDER BY table_name, column_name
+    `);
+    expect(columns).toEqual([
+      { table_name: 'extension_access_tokens', column_name: 'expires_at' },
+      { table_name: 'extension_access_tokens', column_name: 'revoked_at' },
+      { table_name: 'extension_access_tokens', column_name: 'token_hash' },
+      { table_name: 'meetings', column_name: 'client_meeting_id' },
+      { table_name: 'usage_events', column_name: 'source_event_key' },
+    ]);
+    const indexes = await client.unsafe<{ index_name: string | null }[]>(`
+      SELECT index_name FROM (VALUES
+        (to_regclass('public.usage_events_source_event_key_uidx')::text),
+        (to_regclass('public.meetings_owner_client_id_uidx')::text)
+      ) AS found(index_name) ORDER BY index_name
+    `);
+    expect(indexes).toEqual([
+      { index_name: 'meetings_owner_client_id_uidx' },
+      { index_name: 'usage_events_source_event_key_uidx' },
+    ]);
+
+    const userId = '00000000-0000-4000-8000-000000000051';
+    await client.unsafe('INSERT INTO users (id, email) VALUES ($1, $2)', [userId, 'synthetic-pr5@example.test']);
+    const insertEvent = () =>
+      client!.unsafe(
+        `INSERT INTO usage_events (user_id, kind, qty, source_event_key)
+       VALUES ($1, 'ai.managed_stt_seconds', 12, 'synthetic-session:interval-1')
+       ON CONFLICT (source_event_key) DO NOTHING RETURNING id`,
+        [userId],
+      );
+    const retries = await Promise.all([insertEvent(), insertEvent()]);
+    expect(retries.reduce((total, rows) => total + rows.length, 0)).toBe(1);
+
+    await expect(
+      client.begin(async (tx) => {
+        await tx.unsafe(
+          `INSERT INTO usage_events (user_id, kind, qty, source_event_key)
+         VALUES ($1, 'ai.managed_llm_tokens', 3, 'synthetic-rollback')`,
+          [userId],
+        );
+        throw new Error('synthetic transaction rollback');
+      }),
+    ).rejects.toThrow('synthetic transaction rollback');
+    const rollbackRows = await client.unsafe<{ count: number }[]>(
+      `SELECT count(*)::int AS count FROM usage_events WHERE source_event_key = 'synthetic-rollback'`,
+    );
+    expect(rollbackRows[0]?.count).toBe(0);
+  });
 });
 
 describe('role schema upgrade (integration)', () => {

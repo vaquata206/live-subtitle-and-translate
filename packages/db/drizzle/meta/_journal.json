@@ -29,6 +29,27 @@
       "when": 1795858150323,
       "tag": "0003_seed_builtin_roles_permissions",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796370227575,
+      "tag": "0004_youthful_zzzax",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796370266195,
+      "tag": "0005_light_electro",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796370764309,
+      "tag": "0006_zippy_kinsey_walden",
+      "breakpoints": true
     }
   ]
 }

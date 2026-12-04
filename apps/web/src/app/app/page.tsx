@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { getCurrentUser } from '@/lib/auth/server';
 import styles from './page.module.css';
+import { ExtensionToken } from './extension-token';
 
 export const metadata: Metadata = {
   title: 'Không gian làm việc',
@@ -27,7 +28,7 @@ export default async function AppDashboardPage() {
             <p>{user.email}</p>
           </div>
         </div>
-        <p className={styles.comingSoon}>Các công cụ quản lý cuộc họp sẽ sớm có mặt tại đây.</p>
+        <ExtensionToken />
       </section>
     </main>
   );

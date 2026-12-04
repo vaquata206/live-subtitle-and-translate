@@ -199,6 +199,9 @@ importers:
       '@lst/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@lst/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
     devDependencies:
       '@lst/config':
         specifier: workspace:*
@@ -227,6 +230,9 @@ importers:
       '@fastify/websocket':
         specifier: ^11.3.7
         version: 11.3.7
+      '@lst/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@lst/entitlements':
         specifier: workspace:*
         version: link:../../packages/entitlements

@@ -53,6 +53,24 @@ export const CreateRoleSchema = z.object({
 export const UpdateRoleSchema = CreateRoleSchema;
 
 export const RoleIdParamsSchema = z.object({ id: z.uuid() });
+export const MeetingShareSlugParamsSchema = z.object({
+  slug: z
+    .string()
+    .min(16)
+    .max(64)
+    .regex(/^[A-Za-z0-9_-]+$/),
+});
+
+export const MeetingShareUpdateSchema = z.object({
+  pin: z.string().regex(/^\d{6,12}$/),
+  expiresAt: z.iso.datetime().nullable().optional(),
+  allowTranscriptAfter: z.boolean().default(true),
+  allowDownload: z.boolean().default(false),
+});
+
+export const PublicMeetingContentRequestSchema = z.object({
+  pin: z.string().regex(/^\d{6,12}$/),
+});
 
 export const AssignRoleSchema = z.object({ roleId: z.uuid() });
 
