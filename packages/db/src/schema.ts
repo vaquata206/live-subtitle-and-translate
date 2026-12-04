@@ -71,6 +71,7 @@ export const users = pgTable(
     role: userRole('role').notNull().default('user'),
     roleId: uuid('role_id').references(() => roles.id, { onDelete: 'restrict' }),
     locale: text('locale').notNull().default('vi'),
+    timezone: text('timezone').notNull().default('UTC'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -284,6 +285,7 @@ export const usageEvents = pgTable(
   },
   (t) => [
     index('usage_events_user_at_idx').on(t.userId, t.at),
+    index('usage_events_kind_at_idx').on(t.kind, t.at),
     uniqueIndex('usage_events_source_event_key_uidx').on(t.sourceEventKey),
   ],
 );
@@ -314,6 +316,7 @@ export const meetings = pgTable(
   },
   (t) => [
     index('meetings_owner_started_idx').on(t.ownerId, t.startedAt.desc()),
+    index('meetings_started_status_idx').on(t.startedAt, t.status),
     index('meetings_retention_idx').on(t.retentionUntil),
     uniqueIndex('meetings_owner_client_id_uidx').on(t.ownerId, t.clientMeetingId),
   ],
