@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { and, createDb, eq, gt, isNull, schema, type Database } from '@lst/db';
+import { createGoogleUserValues } from './google-registration';
 
-const { accounts, users, webSessions } = schema;
+const { accounts, roles, users, webSessions } = schema;
 export const SESSION_COOKIE = 'lst_web_session';
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
 
@@ -11,6 +12,10 @@ const dbGlobal = globalThis as typeof globalThis & { lstWebAuthDb?: Database };
 function getDb() {
   dbGlobal.lstWebAuthDb ??= createDb(undefined, { max: 5 });
   return dbGlobal.lstWebAuthDb;
+}
+
+export function getServerDb() {
+  return getDb();
 }
 
 function hashSession(token: string) {
@@ -74,6 +79,9 @@ export async function findOrCreateGoogleUser(profile: {
   picture: string | null;
 }) {
   return getDb().transaction(async (tx) => {
+    const [defaultRole] = await tx.select({ id: roles.id }).from(roles).where(eq(roles.key, 'user')).limit(1);
+    if (!defaultRole) throw new Error('Default user role is not seeded.');
+
     const [linkedAccount] = await tx
       .select({ userId: accounts.userId })
       .from(accounts)
@@ -93,12 +101,7 @@ export async function findOrCreateGoogleUser(profile: {
     if (!userId) {
       const [inserted] = await tx
         .insert(users)
-        .values({
-          email: profile.email,
-          emailVerified: new Date(),
-          name: profile.name,
-          image: profile.picture,
-        })
+        .values(createGoogleUserValues(profile, new Date(), defaultRole.id))
         .onConflictDoNothing({ target: users.email })
         .returning({ id: users.id });
 
@@ -114,6 +117,20 @@ export async function findOrCreateGoogleUser(profile: {
     }
 
     if (!userId) throw new Error('Could not resolve Google user.');
+
+    // Preserve existing custom assignments; backfill a missing role_id from the legacy enum.
+    const [resolvedUser] = await tx
+      .select({ role: users.role, roleId: users.roleId })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!resolvedUser) throw new Error('Could not load Google user.');
+    const [legacyRole] = await tx.select({ id: roles.id }).from(roles).where(eq(roles.key, resolvedUser.role)).limit(1);
+    if (!legacyRole) throw new Error('Legacy role mapping is missing.');
+    await tx
+      .update(users)
+      .set({ roleId: legacyRole.id })
+      .where(and(eq(users.id, userId), isNull(users.roleId)));
 
     const [insertedAccount] = await tx
       .insert(accounts)

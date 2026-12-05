@@ -1,0 +1,113 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  actor: { id: 'owner-1' },
+  rows: [] as unknown[][],
+  inserted: [] as unknown[],
+  insert: vi.fn(),
+}));
+
+vi.mock('@lst/db', () => {
+  const table = () => new Proxy({}, { get: (_target, key) => String(key) });
+  const schema = Object.fromEntries(
+    [
+      'users',
+      'plans',
+      'subscriptions',
+      'planFeatures',
+      'userFeatureOverrides',
+      'meetings',
+      'meetingShares',
+      'shareAccessLogs',
+      'segments',
+      'segmentTranslations',
+      'summaries',
+    ].map((name) => [name, table()]),
+  );
+  return {
+    schema,
+    and: (...values: unknown[]) => values,
+    count: () => 'count',
+    eq: (...values: unknown[]) => values,
+    gt: (...values: unknown[]) => values,
+    sql: () => 'active or trialing',
+  };
+});
+
+vi.mock('../src/lib/auth/server', () => ({
+  getCurrentUser: vi.fn(async () => mocks.actor),
+  getServerDb: () => ({
+    select: () => {
+      const rows = mocks.rows.shift() ?? [];
+      const builder: Record<string, unknown> = {};
+      for (const method of ['from', 'where', 'limit', 'innerJoin']) builder[method] = () => builder;
+      builder.then = (resolve: (value: unknown[]) => unknown) => Promise.resolve(resolve(rows));
+      return builder;
+    },
+    insert: mocks.insert,
+  }),
+}));
+
+import { NextRequest } from 'next/server';
+import { POST as getPublicContent } from '../src/app/api/public/meetings/[slug]/content/route';
+import { PUT as updateShare } from '../src/app/api/meetings/[id]/share/route';
+
+describe('meeting shares API', () => {
+  beforeEach(() => {
+    mocks.actor = { id: 'owner-1' };
+    mocks.rows = [];
+    mocks.insert.mockReset().mockImplementation(() => ({
+      values: async (value: unknown) => {
+        mocks.inserted.push(value);
+      },
+    }));
+    mocks.inserted = [];
+  });
+
+  it('denies share creation when share.pin_link is not entitled', async () => {
+    const meetingId = '00000000-0000-4000-8000-000000000001';
+    mocks.rows = [[{ id: meetingId, ownerId: 'owner-1' }], [{ role: 'user' }], [], []];
+    const response = await updateShare(
+      new NextRequest(`http://localhost/api/meetings/${meetingId}/share`, {
+        method: 'PUT',
+        body: JSON.stringify({ pin: '123456' }),
+        headers: { 'content-type': 'application/json' },
+      }),
+      { params: Promise.resolve({ id: meetingId }) },
+    );
+    expect(response.status).toBe(403);
+    expect(mocks.inserted).toHaveLength(0);
+  });
+
+  it('does not return shared content for an incorrect PIN', async () => {
+    mocks.rows = [
+      [
+        {
+          meetingId: 'meeting-1',
+          ownerId: 'owner-1',
+          title: 'Private title',
+          status: 'ended',
+          startedAt: new Date(),
+          endedAt: new Date(),
+          sourceLanguage: 'en',
+          pinHash: 'scrypt-v1$c2FsdA$Zm9v',
+          enabled: true,
+          expiresAt: null,
+          allowTranscriptAfter: true,
+        },
+      ],
+      [{ attempts: 0 }],
+    ];
+    const response = await getPublicContent(
+      new NextRequest('http://localhost/api/public/meetings/abcdefghijklmnop/content', {
+        method: 'POST',
+        body: JSON.stringify({ pin: '123456' }),
+        headers: { 'content-type': 'application/json' },
+      }),
+      { params: Promise.resolve({ slug: 'abcdefghijklmnop' }) },
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'invalid_pin' });
+    expect(mocks.inserted).toEqual([{ meetingId: 'meeting-1', success: false }]);
+  });
+});

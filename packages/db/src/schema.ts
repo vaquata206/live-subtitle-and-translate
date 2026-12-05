@@ -12,6 +12,7 @@ import {
   real,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -29,18 +30,53 @@ const updatedAt = () =>
 
 export const userRole = pgEnum('user_role', ['user', 'admin']);
 
-export const users = pgTable('users', {
+export const roles = pgTable('roles', {
   id: uuid('id').primaryKey().defaultRandom(),
-  email: text('email').notNull().unique(),
-  emailVerified: timestamp('email_verified', { withTimezone: true }),
-  name: text('name'),
-  image: text('image'),
-  passwordHash: text('password_hash'),
-  role: userRole('role').notNull().default('user'),
-  locale: text('locale').notNull().default('vi'),
+  key: text('key').notNull().unique(),
+  name: text('name').notNull(),
+  isSystem: boolean('is_system').notNull().default(false),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
+
+/** Database mirror of the versioned, code-owned permission catalog. */
+export const permissions = pgTable('permissions', {
+  key: text('key').primaryKey(),
+  description: text('description').notNull(),
+  catalogVersion: integer('catalog_version').notNull(),
+});
+
+export const rolePermissions = pgTable(
+  'role_permissions',
+  {
+    roleId: uuid('role_id')
+      .notNull()
+      .references(() => roles.id, { onDelete: 'cascade' }),
+    permissionKey: text('permission_key')
+      .notNull()
+      .references(() => permissions.key, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.roleId, t.permissionKey] })],
+);
+
+export const users = pgTable(
+  'users',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    email: text('email').notNull().unique(),
+    emailVerified: timestamp('email_verified', { withTimezone: true }),
+    name: text('name'),
+    image: text('image'),
+    passwordHash: text('password_hash'),
+    role: userRole('role').notNull().default('user'),
+    roleId: uuid('role_id').references(() => roles.id, { onDelete: 'restrict' }),
+    locale: text('locale').notNull().default('vi'),
+    timezone: text('timezone').notNull().default('UTC'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index('users_role_id_idx').on(t.roleId)],
+);
 
 export const accounts = pgTable(
   'accounts',
@@ -127,6 +163,22 @@ export const deviceRefreshTokens = pgTable(
     index('device_refresh_tokens_device_idx').on(t.deviceTokenId, t.expiresAt),
     index('device_refresh_tokens_replaced_idx').on(t.replacedById),
   ],
+);
+
+/** Short-lived opaque credentials used only by the extension's realtime publisher. */
+export const extensionAccessTokens = pgTable(
+  'extension_access_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('extension_access_tokens_user_expiry_idx').on(t.userId, t.expiresAt)],
 );
 
 // ---------- Plans & entitlements ----------
@@ -228,9 +280,14 @@ export const usageEvents = pgTable(
     meetingId: uuid('meeting_id'),
     kind: text('kind').notNull(),
     qty: real('qty').notNull(),
+    sourceEventKey: text('source_event_key'),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('usage_events_user_at_idx').on(t.userId, t.at)],
+  (t) => [
+    index('usage_events_user_at_idx').on(t.userId, t.at),
+    index('usage_events_kind_at_idx').on(t.kind, t.at),
+    uniqueIndex('usage_events_source_event_key_uidx').on(t.sourceEventKey),
+  ],
 );
 
 // ---------- Meetings ----------
@@ -244,6 +301,7 @@ export const meetings = pgTable(
     ownerId: uuid('owner_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    clientMeetingId: text('client_meeting_id'),
     title: text('title').notNull(),
     sourceUrl: text('source_url'),
     platform: text('platform'),
@@ -258,7 +316,9 @@ export const meetings = pgTable(
   },
   (t) => [
     index('meetings_owner_started_idx').on(t.ownerId, t.startedAt.desc()),
+    index('meetings_started_status_idx').on(t.startedAt, t.status),
     index('meetings_retention_idx').on(t.retentionUntil),
+    uniqueIndex('meetings_owner_client_id_uidx').on(t.ownerId, t.clientMeetingId),
   ],
 );
 

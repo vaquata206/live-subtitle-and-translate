@@ -15,6 +15,48 @@
       "when": 1795168252099,
       "tag": "0001_curly_wallow",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795858142313,
+      "tag": "0002_roles_permissions_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795858150323,
+      "tag": "0003_seed_builtin_roles_permissions",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796370227575,
+      "tag": "0004_youthful_zzzax",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796370266195,
+      "tag": "0005_light_electro",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796370764309,
+      "tag": "0006_zippy_kinsey_walden",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796375288526,
+      "tag": "0007_bent_songbird",
+      "breakpoints": true
     }
   ]
 }

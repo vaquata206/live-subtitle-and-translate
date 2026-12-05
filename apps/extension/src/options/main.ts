@@ -13,6 +13,8 @@ import { normalizeBaseUrl } from '@lst/core/summarize/openaiCompatible';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const f = {
+  realtimeUrl: $<HTMLInputElement>('realtimeUrl'),
+  realtimeAccessToken: $<HTMLInputElement>('realtimeAccessToken'),
   sttProvider: $<HTMLSelectElement>('sttProvider'),
   deepgramApiKey: $<HTMLInputElement>('deepgramApiKey'),
   deepgramModel: $<HTMLInputElement>('deepgramModel'),
@@ -73,6 +75,8 @@ fillSelect(
 
 function readForm(): Partial<Settings> {
   return {
+    realtimeUrl: f.realtimeUrl.value.trim(),
+    realtimeAccessToken: f.realtimeAccessToken.value.trim(),
     sttProvider: f.sttProvider.value as Settings['sttProvider'],
     deepgramApiKey: f.deepgramApiKey.value.trim(),
     deepgramModel: f.deepgramModel.value.trim() || 'nova-3',
@@ -94,6 +98,8 @@ function readForm(): Partial<Settings> {
 }
 
 function writeForm(s: Settings) {
+  f.realtimeUrl.value = s.realtimeUrl;
+  f.realtimeAccessToken.value = s.realtimeAccessToken;
   f.sttProvider.value = s.sttProvider;
   f.deepgramApiKey.value = s.deepgramApiKey;
   f.deepgramModel.value = s.deepgramModel;
@@ -136,6 +142,19 @@ for (const el of Object.values(f)) {
     void save();
   });
 }
+
+$<HTMLButtonElement>('grantRealtimePermission').addEventListener('click', async () => {
+  try {
+    const url = new URL(f.realtimeUrl.value);
+    if (url.protocol !== 'wss:' && url.protocol !== 'ws:')
+      throw new Error('Hãy nhập địa chỉ ws:// hoặc wss:// hợp lệ.');
+    const origin = `${url.protocol === 'wss:' ? 'https:' : 'http:'}//${url.host}/*`;
+    const granted = await chrome.permissions.request({ origins: [origin] });
+    setResult($('realtimePermissionResult'), granted, granted ? 'Đã cho phép.' : 'Chưa được cấp quyền kết nối.');
+  } catch (error) {
+    setResult($('realtimePermissionResult'), false, error instanceof Error ? error.message : 'Địa chỉ không hợp lệ.');
+  }
+});
 
 function setResult(el: HTMLElement, ok: boolean, text: string) {
   el.className = `${el.className.replace(/\b(ok|err)\b/g, '').trim()} ${ok ? 'ok' : 'err'}`;

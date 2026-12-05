@@ -1,0 +1,384 @@
+.dashboard {
+  display: grid;
+  width: min(100%, 76rem);
+  gap: clamp(2rem, 5vw, 3.75rem);
+  margin: 0 auto;
+}
+
+.header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 0.6rem 0 1.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.intro {
+  margin-bottom: 0.55rem;
+  color: var(--primary);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.header h1 {
+  margin: 0;
+  font-size: clamp(2rem, 4vw, 3rem);
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+}
+
+.subtitle {
+  max-width: 39rem;
+  margin-top: 0.8rem;
+  color: var(--muted-foreground);
+  line-height: 1.65;
+}
+
+.scope {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 0.85rem;
+}
+
+.scopeDot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--brand-teal);
+}
+
+.periodSection,
+.metricsSection,
+.featuresSection {
+  display: grid;
+  gap: 1rem;
+}
+
+.periodHeading,
+.metricsHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.periodHeading h2,
+.metricsHeading h2 {
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.periodHeading > span,
+.metricsHeading p {
+  color: var(--muted-foreground);
+  font-size: 0.84rem;
+}
+
+.metricsHeading p {
+  margin-top: 0.35rem;
+}
+
+.periodControls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+  background: var(--card);
+}
+
+.periodModes {
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 0.65rem;
+  background: var(--muted);
+}
+
+.periodModes button {
+  min-height: 2.45rem;
+  padding: 0.5rem 0.8rem;
+  border: 0;
+  border-radius: 0.45rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.periodModes button[aria-pressed='true'] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+.periodModes button:focus-visible,
+.dateField input:focus-visible,
+.errorState button:focus-visible,
+.upgradeLink:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.dateField {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--muted-foreground);
+  font-size: 0.77rem;
+}
+
+.dateField input {
+  min-height: 2.7rem;
+  min-width: 10rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--input);
+  border-radius: 0.5rem;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+}
+
+.rangeFields {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.metricGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background: var(--card);
+}
+
+.metric {
+  min-width: 0;
+  padding: clamp(1.15rem, 3vw, 1.7rem);
+  border-top: 3px solid var(--primary);
+}
+
+.metric + .metric {
+  border-left: 1px solid var(--border);
+}
+
+.metricLlm {
+  border-top-color: var(--accent);
+}
+
+.metricMeetings {
+  border-top-color: var(--brand-teal);
+}
+
+.metric h3 {
+  color: var(--muted-foreground);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.metricValue {
+  margin-top: 1.1rem;
+  font-size: clamp(2rem, 4vw, 3.25rem);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  letter-spacing: -0.05em;
+  line-height: 1;
+}
+
+.metricDetail,
+.metricLimit {
+  margin-top: 0.7rem;
+  color: var(--muted-foreground);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.metricLimit {
+  min-height: 1.25rem;
+  margin-top: 1.05rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.notice,
+.emptyState {
+  padding: 1rem 1.1rem;
+  border-left: 3px solid var(--primary);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  line-height: 1.6;
+}
+
+.emptyState {
+  border-left-color: var(--brand-teal);
+}
+
+.loadingLabel {
+  color: var(--muted-foreground);
+  font-size: 0.83rem;
+}
+
+.errorState {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, var(--destructive) 38%, var(--border));
+  border-radius: 0.7rem;
+  color: var(--destructive);
+}
+
+.errorState p {
+  flex: 1;
+  line-height: 1.5;
+}
+
+.errorState button {
+  display: inline-flex;
+  min-height: 2.6rem;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.featureGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--border);
+  border-radius: 0.9rem;
+  background: var(--card);
+}
+
+.feature {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 0.85rem;
+  padding: 1.25rem;
+}
+
+.feature + .feature {
+  border-left: 1px solid var(--border);
+}
+
+.featureIcon {
+  display: grid;
+  width: 2.35rem;
+  height: 2.35rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 0.65rem;
+  background: var(--secondary);
+  color: var(--primary);
+}
+
+.featureLocked .featureIcon {
+  background: color-mix(in srgb, var(--accent) 24%, var(--background));
+  color: var(--accent-foreground);
+}
+
+.featureCopy {
+  min-width: 0;
+  flex: 1;
+}
+
+.featureCopy h3 {
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+.featureCopy p {
+  margin-top: 0.35rem;
+  color: var(--muted-foreground);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.featureCopy .featureState {
+  margin-top: 0.7rem;
+  font-weight: 600;
+}
+
+.featureEnabled .featureState {
+  color: var(--brand-teal);
+}
+
+.upgradeLink {
+  flex: 0 0 auto;
+  align-self: center;
+  color: var(--primary);
+  font-size: 0.85rem;
+  font-weight: 650;
+  text-underline-offset: 0.2em;
+}
+
+.adminStatus {
+  flex: 0 0 auto;
+  color: var(--brand-teal);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+@media (max-width: 48rem) {
+  .header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .periodControls {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 40rem) {
+  .metricGrid,
+  .featureGrid {
+    grid-template-columns: 1fr;
+  }
+  .metric + .metric,
+  .feature + .feature {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .rangeFields {
+    width: 100%;
+    flex-direction: column;
+  }
+  .dateField input {
+    width: 100%;
+  }
+  .periodHeading,
+  .metricsHeading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .feature {
+    flex-wrap: wrap;
+  }
+  .upgradeLink {
+    margin-left: 3.2rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard * {
+    scroll-behavior: auto;
+  }
+}

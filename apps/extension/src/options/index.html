@@ -10,6 +10,24 @@
       <h1>Live Subtitles &amp; Translate – Cài đặt</h1>
 
       <section>
+        <h2>Đồng bộ cuộc họp lên web</h2>
+        <label>
+          Địa chỉ realtime (wss://…)
+          <input id="realtimeUrl" type="url" inputmode="url" placeholder="wss://realtime.example.com/v1/publish" />
+        </label>
+        <label>
+          Token đồng bộ ngắn hạn
+          <input id="realtimeAccessToken" type="password" autocomplete="off" />
+          <small
+            >Tạo token trong trang Không gian làm việc sau khi đăng nhập. Token chỉ dùng để phát cuộc họp và hết hạn sau
+            một giờ.</small
+          >
+        </label>
+        <button id="grantRealtimePermission" type="button" class="btn">Cho phép kết nối tới máy chủ</button>
+        <span id="realtimePermissionResult" class="result"></span>
+      </section>
+
+      <section>
         <h2>Nhận dạng giọng nói (Speech-to-Text)</h2>
         <label>
           Nhà cung cấp

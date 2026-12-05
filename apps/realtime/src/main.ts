@@ -1,9 +1,14 @@
-import { buildServer, denyAllDeps } from './server';
+import { createDb } from '@lst/db';
+import { buildServer } from './server';
+import { createRealtimeDeps } from './persistence';
 
 const port = Number(process.env.PORT ?? 4000);
 const host = process.env.HOST ?? '0.0.0.0';
 
-const app = await buildServer({ deps: denyAllDeps, logger: { level: process.env.LOG_LEVEL ?? 'info' } });
+const app = await buildServer({
+  deps: createRealtimeDeps(createDb()),
+  logger: { level: process.env.LOG_LEVEL ?? 'info' },
+});
 
 const shutdown = async (signal: string) => {
   app.log.info({ signal }, 'shutting down');

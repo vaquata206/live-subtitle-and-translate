@@ -4,6 +4,28 @@ import { isProtocolSupported, parsePublisherMessage, PROTOCOL_VERSION, ServerToP
 const uuid = '3f1c2b7e-8a4d-4c1e-9f2a-6b5d4e3c2a10';
 
 describe('publisher messages', () => {
+  it('accepts a validated minutes update over the current protocol', () => {
+    const parsed = parsePublisherMessage(
+      JSON.stringify({
+        type: 'minutes.update',
+        seq: 1,
+        minutes: {
+          title: 'Synthetic meeting',
+          date: 1,
+          durationMinutes: 1,
+          participants: [],
+          summary: 'Synthetic summary',
+          topics: [],
+          decisions: [],
+          actionItems: [],
+          openQuestions: [],
+          nextSteps: [],
+        },
+        meta: { provider: 'local', model: 'test', template: 'standard', language: 'en', generatedAt: 1, edited: false },
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+  });
   it('accepts a valid hello', () => {
     const r = parsePublisherMessage(
       JSON.stringify({
@@ -64,6 +86,7 @@ describe('server and viewer messages', () => {
 
   it('checks protocol support window', () => {
     expect(isProtocolSupported(PROTOCOL_VERSION)).toBe(true);
+    expect(isProtocolSupported(1)).toBe(true);
     expect(isProtocolSupported(PROTOCOL_VERSION + 1)).toBe(false);
     expect(isProtocolSupported(0)).toBe(false);
   });

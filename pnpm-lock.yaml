@@ -199,6 +199,9 @@ importers:
       '@lst/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@lst/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
     devDependencies:
       '@lst/config':
         specifier: workspace:*
@@ -227,6 +230,9 @@ importers:
       '@fastify/websocket':
         specifier: ^11.3.7
         version: 11.3.7
+      '@lst/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@lst/entitlements':
         specifier: workspace:*
         version: link:../../packages/entitlements
@@ -328,6 +334,9 @@ importers:
       typescript:
         specifier: ~6.0.3
         version: 6.0.3
+      vitest:
+        specifier: ^5.1.0
+        version: 5.1.0(@types/node@24.19.2)(vite@8.3.6(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   apps/worker:
     dependencies:
@@ -436,6 +445,9 @@ importers:
       typescript:
         specifier: ~6.0.3
         version: 6.0.3
+      vitest:
+        specifier: ^5.1.0
+        version: 5.1.0(@types/node@24.19.2)(vite@8.3.6(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/entitlements:
     devDependencies:

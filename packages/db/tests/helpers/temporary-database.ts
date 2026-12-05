@@ -1,0 +1,92 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { migrate } from 'drizzle-orm/postgres-js/migrator';
+import postgres from 'postgres';
+
+export type TemporaryDatabase = {
+  url: string;
+  cleanup: () => Promise<void>;
+};
+
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (normalized === 'localhost' || normalized === '::1') return true;
+  if (isIP(normalized) !== 4) return false;
+  return normalized.split('.')[0] === '127';
+}
+
+export function parseAdminUrl(value: string | undefined): URL {
+  if (!value) {
+    throw new Error('DB_TEST_ADMIN_URL must point to a local PostgreSQL database whose name starts with test.');
+  }
+
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('DB_TEST_ADMIN_URL must be a valid PostgreSQL connection URL.');
+  }
+
+  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
+    throw new Error('DB_TEST_ADMIN_URL must use the postgres or postgresql protocol.');
+  }
+  if (!isLoopbackHost(url.hostname)) {
+    throw new Error('Integration tests are restricted to localhost or a loopback IP address.');
+  }
+  if (['host', 'hostaddr', 'port', 'dbname', 'user', 'password'].some((key) => url.searchParams.has(key))) {
+    throw new Error('DB_TEST_ADMIN_URL cannot override connection targets or credentials in query parameters.');
+  }
+
+  const databaseName = decodeURIComponent(url.pathname.slice(1));
+  if (!/^test[a-zA-Z0-9_]*$/.test(databaseName)) {
+    throw new Error('DB_TEST_ADMIN_URL database name must start with test.');
+  }
+
+  return url;
+}
+
+export async function createTemporaryDatabase(): Promise<TemporaryDatabase> {
+  const adminUrl = parseAdminUrl(process.env.DB_TEST_ADMIN_URL);
+  const databaseName = `test_migrations_${randomUUID().replaceAll('-', '')}`;
+  const databaseUrl = new URL(adminUrl);
+  databaseUrl.pathname = `/${databaseName}`;
+
+  const admin = postgres(adminUrl.toString(), { max: 1, connect_timeout: 5, prepare: false });
+  let created = false;
+
+  try {
+    await admin.unsafe(`CREATE DATABASE "${databaseName}"`);
+    created = true;
+  } catch (error) {
+    await admin.end({ timeout: 5 });
+    throw error;
+  }
+
+  let cleaned = false;
+  return {
+    url: databaseUrl.toString(),
+    cleanup: async () => {
+      if (cleaned) return;
+      cleaned = true;
+
+      try {
+        if (created) await admin.unsafe(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+      } finally {
+        await admin.end({ timeout: 5 });
+      }
+    },
+  };
+}
+
+export async function migrateTemporaryDatabase(databaseUrl: string): Promise<void> {
+  const client = postgres(databaseUrl, { max: 1, prepare: false });
+  try {
+    await client.unsafe(readFileSync(resolve(import.meta.dirname, '../../sql/000_extensions.sql'), 'utf8'));
+    await migrate(drizzle(client), { migrationsFolder: resolve(import.meta.dirname, '../../drizzle') });
+  } finally {
+    await client.end({ timeout: 5 });
+  }
+}

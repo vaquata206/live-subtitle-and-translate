@@ -14,7 +14,8 @@
     "package": "node scripts/package.mjs"
   },
   "dependencies": {
-    "@lst/core": "workspace:*"
+    "@lst/core": "workspace:*",
+    "@lst/protocol": "workspace:*"
   },
   "devDependencies": {
     "@lst/config": "workspace:*",
