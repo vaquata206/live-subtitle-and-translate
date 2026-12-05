@@ -9,7 +9,17 @@ export default async function AuthenticatedAppLayout({ children }: { children: R
 
   const permissions = await getUserPermissions(getServerDb(), user.id);
   return (
-    <AppShell userName={user.name ?? user.email} canManageRoles={hasPermission(permissions, 'roles.manage')}>
+    <AppShell
+      userName={user.name ?? user.email}
+      canManageRoles={hasPermission(permissions, 'roles.manage')}
+      canViewDashboard={
+        hasPermission(permissions, 'dashboard.usage.read.own') || hasPermission(permissions, 'dashboard.usage.read.all')
+      }
+      canViewMeetings={
+        hasPermission(permissions, 'meetings.metadata.read.own') ||
+        hasPermission(permissions, 'meetings.metadata.read.all')
+      }
+    >
       {children}
     </AppShell>
   );

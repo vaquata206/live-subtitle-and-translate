@@ -1,13 +1,19 @@
 .dashboard {
+  display: grid;
+  gap: 3rem;
   min-height: calc(100svh - 7.25rem);
-  background:
-    radial-gradient(ellipse at 88% 5%, color-mix(in srgb, var(--brand-violet) 9%, transparent), transparent 30rem),
-    var(--background);
 }
 
-.welcome {
+.legacy {
   width: min(100%, 52rem);
-  margin: clamp(3rem, 8vh, 6rem) auto 0;
+  margin: clamp(2rem, 8vh, 5rem) auto 0;
+}
+
+.legacy h1 {
+  margin-bottom: 0.7rem;
+  font-size: clamp(2.2rem, 5vw, 3.5rem);
+  letter-spacing: -0.045em;
+  line-height: 1.15;
 }
 
 .eyebrow {
@@ -16,12 +22,7 @@
   font-size: 0.9rem;
   font-weight: 600;
 }
-.welcome h1 {
-  margin-bottom: 0.7rem;
-  font-size: clamp(2.2rem, 5vw, 3.5rem);
-  letter-spacing: -0.045em;
-  line-height: 1.15;
-}
+
 .description {
   color: var(--muted-foreground);
   line-height: 1.7;
@@ -32,7 +33,7 @@
   max-width: 27rem;
   align-items: center;
   gap: 0.9rem;
-  margin-top: 2.25rem;
+  margin: 2.25rem 0;
   padding: 1rem;
   border: 1px solid var(--border);
   border-radius: 0.85rem;
@@ -54,19 +55,30 @@
 .account div {
   min-width: 0;
 }
+
 .account p {
   overflow-wrap: anywhere;
 }
+
 .account p:first-child {
   font-weight: 600;
 }
+
 .account p:last-child {
   margin-top: 0.15rem;
   color: var(--muted-foreground);
   font-size: 0.85rem;
 }
+
+.extensionSection {
+  width: min(100%, 76rem);
+  margin: 0 auto;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+}
+
 .comingSoon {
-  margin-top: 3rem;
+  margin-top: 1rem;
   color: var(--muted-foreground);
   font-size: 0.9rem;
 }

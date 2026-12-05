@@ -13,7 +13,8 @@
     "test": "vitest run",
     "test:e2e:install": "playwright install chromium --no-shell",
     "test:e2e": "playwright test",
-    "test:e2e:typecheck": "tsc --ignoreConfig --noEmit --strict --skipLibCheck --types node --target ES2022 --module NodeNext --moduleResolution NodeNext playwright.config.ts e2e/landing.spec.ts"
+    "test:e2e:app": "playwright test --config playwright.app.config.ts",
+    "test:e2e:typecheck": "tsc --ignoreConfig --noEmit --strict --skipLibCheck --types node --target ES2022 --module ESNext --moduleResolution Bundler playwright.config.ts playwright.app.config.ts e2e/landing.spec.ts e2e/app-dashboard.spec.ts e2e/app-global-setup.ts"
   },
   "dependencies": {
     "@lst/core": "workspace:*",

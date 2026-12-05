@@ -1,5 +1,5 @@
 .shell {
-  --sidebar-width: 17rem;
+  --sidebar-width: 16.5rem;
   min-height: 100svh;
   background: var(--background);
 }
@@ -14,7 +14,12 @@
   padding: 1.25rem 1rem 1rem;
   border-right: 1px solid var(--border);
   background: var(--card);
-  transition: width 180ms ease;
+  transition:
+    width 180ms ease,
+    transform 180ms ease;
+}
+.backdrop {
+  display: none;
 }
 
 .brand {
@@ -145,6 +150,9 @@
 .signOut:hover {
   background: var(--secondary);
 }
+.menuToggle svg {
+  flex: 0 0 auto;
+}
 .content {
   min-width: 0;
   padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 3rem;
@@ -185,42 +193,73 @@
 
 @media (max-width: 40rem) {
   .shell {
-    --sidebar-width: 4.25rem;
+    --sidebar-width: 0rem;
   }
   .sidebar {
-    align-items: center;
-    padding-inline: 0.5rem;
+    z-index: 7;
+    width: min(17rem, calc(100vw - 3rem));
+    align-items: stretch;
+    padding: 1.25rem 1rem 1rem;
+    transform: translateX(-105%);
+    visibility: hidden;
+    transition:
+      transform 180ms ease,
+      visibility 180ms;
   }
-  .brandName,
-  .sectionLabel,
-  .navigation span,
-  .userName {
-    display: none;
+  .collapsed .sidebar {
+    width: min(17rem, calc(100vw - 3rem));
+    align-items: stretch;
+    padding: 1.25rem 1rem 1rem;
   }
-  .navigation {
+  .mobileOpen .sidebar {
+    transform: translateX(0);
+    visibility: visible;
+    transition:
+      transform 180ms ease,
+      visibility 0s;
+  }
+  .mobileOpen .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 6;
+    display: block;
     width: 100%;
-    margin-top: 2rem;
+    height: 100%;
+    border: 0;
+    background: color-mix(in srgb, var(--foreground) 38%, transparent);
   }
-  .navigation a {
-    justify-content: center;
-    padding-inline: 0.4rem;
+  .mainColumn,
+  .collapsed .mainColumn {
+    margin-left: 0;
   }
-  .sidebarFooter {
-    justify-content: center;
-    width: 100%;
-    padding-inline: 0;
+  .collapsed .brandName,
+  .collapsed .sectionLabel,
+  .collapsed .navigation span,
+  .collapsed .userName {
+    display: initial;
+  }
+  .collapsed .brandName,
+  .collapsed .userName {
+    display: inline;
+  }
+  .collapsed .sectionLabel {
+    margin: 2.25rem 0.65rem 0.65rem;
+  }
+  .collapsed .navigation {
+    width: auto;
+    margin-top: 0;
+  }
+  .collapsed .navigation a {
+    justify-content: flex-start;
+    padding: 0.65rem 0.75rem;
+  }
+  .collapsed .sidebarFooter {
+    justify-content: flex-start;
+    width: auto;
+    padding: 0.5rem;
   }
   .collapsed {
     --sidebar-width: 0rem;
-  }
-  .collapsed .sidebar {
-    width: 0;
-    padding: 0;
-    overflow: hidden;
-    border: 0;
-  }
-  .collapsed .mainColumn {
-    margin-left: 0;
   }
   .signOut span {
     display: none;
@@ -229,7 +268,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .sidebar,
-  .mainColumn {
+  .mainColumn,
+  .backdrop {
     transition: none;
   }
 }

@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 
 export type TemporaryDatabase = {
@@ -75,4 +79,14 @@ export async function createTemporaryDatabase(): Promise<TemporaryDatabase> {
       }
     },
   };
+}
+
+export async function migrateTemporaryDatabase(databaseUrl: string): Promise<void> {
+  const client = postgres(databaseUrl, { max: 1, prepare: false });
+  try {
+    await client.unsafe(readFileSync(resolve(import.meta.dirname, '../../sql/000_extensions.sql'), 'utf8'));
+    await migrate(drizzle(client), { migrationsFolder: resolve(import.meta.dirname, '../../drizzle') });
+  } finally {
+    await client.end({ timeout: 5 });
+  }
 }
