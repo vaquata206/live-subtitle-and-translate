@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveEntitlements, type Entitlements } from '@lst/entitlements';
 
 const mocks = vi.hoisted(() => ({
   actor: { id: 'owner-1' },
   rows: [] as unknown[][],
   inserted: [] as unknown[],
   insert: vi.fn(),
+  entitlements: null as Entitlements | null,
 }));
 
 vi.mock('@lst/db', () => {
@@ -27,6 +29,7 @@ vi.mock('@lst/db', () => {
   return {
     schema,
     and: (...values: unknown[]) => values,
+    asc: (value: unknown) => value,
     count: () => 'count',
     eq: (...values: unknown[]) => values,
     gt: (...values: unknown[]) => values,
@@ -40,17 +43,21 @@ vi.mock('../src/lib/auth/server', () => ({
     select: () => {
       const rows = mocks.rows.shift() ?? [];
       const builder: Record<string, unknown> = {};
-      for (const method of ['from', 'where', 'limit', 'innerJoin']) builder[method] = () => builder;
+      for (const method of ['from', 'where', 'limit', 'innerJoin', 'orderBy']) builder[method] = () => builder;
       builder.then = (resolve: (value: unknown[]) => unknown) => Promise.resolve(resolve(rows));
       return builder;
     },
     insert: mocks.insert,
   }),
 }));
+vi.mock('../src/lib/auth/entitlements', () => ({
+  resolveEffectiveUserEntitlements: async () => mocks.entitlements,
+}));
 
 import { NextRequest } from 'next/server';
 import { POST as getPublicContent } from '../src/app/api/public/meetings/[slug]/content/route';
 import { PUT as updateShare } from '../src/app/api/meetings/[id]/share/route';
+import { hashSharePin } from '../src/lib/shares/pin';
 
 describe('meeting shares API', () => {
   beforeEach(() => {
@@ -62,11 +69,12 @@ describe('meeting shares API', () => {
       },
     }));
     mocks.inserted = [];
+    mocks.entitlements = resolveEntitlements({ code: 'user', features: {} });
   });
 
   it('denies share creation when share.pin_link is not entitled', async () => {
     const meetingId = '00000000-0000-4000-8000-000000000001';
-    mocks.rows = [[{ id: meetingId, ownerId: 'owner-1' }], [{ role: 'user' }], [], []];
+    mocks.rows = [[{ id: meetingId, ownerId: 'owner-1' }]];
     const response = await updateShare(
       new NextRequest(`http://localhost/api/meetings/${meetingId}/share`, {
         method: 'PUT',
@@ -109,5 +117,58 @@ describe('meeting shares API', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'invalid_pin' });
     expect(mocks.inserted).toEqual([{ meetingId: 'meeting-1', success: false }]);
+  });
+
+  it('requires both publication and sharing entitlements', async () => {
+    mocks.entitlements = resolveEntitlements({ code: 'user', features: { 'share.pin_link': true } });
+    const meetingId = '00000000-0000-4000-8000-000000000001';
+    mocks.rows = [[{ id: meetingId, ownerId: 'owner-1' }]];
+    const response = await updateShare(
+      new NextRequest(`http://localhost/api/meetings/${meetingId}/share`, {
+        method: 'PUT',
+        body: JSON.stringify({ pin: '123456' }),
+        headers: { 'content-type': 'application/json' },
+      }),
+      { params: Promise.resolve({ id: meetingId }) },
+    );
+    expect(response.status).toBe(403);
+  });
+
+  it('uses the PIN of each meeting and enforces the owner retention', async () => {
+    mocks.entitlements = resolveEntitlements({
+      code: 'user',
+      features: { 'share.pin_link': true, 'publish.live': true, 'history.retention_days': 1 },
+    });
+    const hashOne = await hashSharePin('123456');
+    const hashTwo = await hashSharePin('654321');
+    const share = (pinHash: string, endedAt: Date) => ({
+      meetingId: 'meeting-1',
+      ownerId: 'owner-1',
+      title: 'Synthetic',
+      status: 'ended',
+      startedAt: endedAt,
+      endedAt,
+      sourceLanguage: 'en',
+      pinHash,
+      enabled: true,
+      expiresAt: null,
+      allowTranscriptAfter: true,
+    });
+    const request = (pin: string) =>
+      new NextRequest('http://localhost/api/public/meetings/abcdefghijklmnop/content', {
+        method: 'POST',
+        body: JSON.stringify({ pin }),
+        headers: { 'content-type': 'application/json' },
+      });
+    const context = { params: Promise.resolve({ slug: 'abcdefghijklmnop' }) };
+
+    mocks.rows = [[share(hashOne, new Date())], [{ attempts: 0 }], [{ id: 'synthetic', text: 'synthetic' }], [], []];
+    expect((await getPublicContent(request('123456'), context)).status).toBe(200);
+    mocks.rows = [[share(hashTwo, new Date())], [{ attempts: 0 }]];
+    expect((await getPublicContent(request('123456'), context)).status).toBe(403);
+    mocks.rows = [[share(hashTwo, new Date(Date.now() - 2 * 86_400_000))], [{ attempts: 0 }]];
+    const expired = await getPublicContent(request('654321'), context);
+    expect(expired.status).toBe(404);
+    expect(await expired.json()).toEqual({ error: 'not_found' });
   });
 });

@@ -12,6 +12,8 @@ export default async function globalSetup() {
     dashboardEnabled: process.env.APP_DASHBOARD_V1_ENABLED,
     userToken: process.env.E2E_PR7_USER_TOKEN,
     adminToken: process.env.E2E_PR7_ADMIN_TOKEN,
+    customToken: process.env.E2E_PR8_CUSTOM_TOKEN,
+    roleReads: process.env.AUTH_ROLE_ID_READ_ENABLED,
   };
   let temporaryDatabase: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
   let server: ChildProcess | undefined;
@@ -24,6 +26,8 @@ export default async function globalSetup() {
     process.env.APP_DASHBOARD_V1_ENABLED = 'true';
     process.env.E2E_PR7_USER_TOKEN = fixtures.userToken;
     process.env.E2E_PR7_ADMIN_TOKEN = fixtures.adminToken;
+    process.env.E2E_PR8_CUSTOM_TOKEN = fixtures.customToken;
+    process.env.AUTH_ROLE_ID_READ_ENABLED = 'true';
 
     const appDirectory = resolve(import.meta.dirname, '..');
     const nextCli = resolve(appDirectory, 'node_modules/next/dist/bin/next');
@@ -47,6 +51,8 @@ export default async function globalSetup() {
           restoreEnvironment('APP_DASHBOARD_V1_ENABLED', previousEnvironment.dashboardEnabled);
           restoreEnvironment('E2E_PR7_USER_TOKEN', previousEnvironment.userToken);
           restoreEnvironment('E2E_PR7_ADMIN_TOKEN', previousEnvironment.adminToken);
+          restoreEnvironment('E2E_PR8_CUSTOM_TOKEN', previousEnvironment.customToken);
+          restoreEnvironment('AUTH_ROLE_ID_READ_ENABLED', previousEnvironment.roleReads);
         }
       }
     };
@@ -57,6 +63,8 @@ export default async function globalSetup() {
     restoreEnvironment('APP_DASHBOARD_V1_ENABLED', previousEnvironment.dashboardEnabled);
     restoreEnvironment('E2E_PR7_USER_TOKEN', previousEnvironment.userToken);
     restoreEnvironment('E2E_PR7_ADMIN_TOKEN', previousEnvironment.adminToken);
+    restoreEnvironment('E2E_PR8_CUSTOM_TOKEN', previousEnvironment.customToken);
+    restoreEnvironment('AUTH_ROLE_ID_READ_ENABLED', previousEnvironment.roleReads);
     throw error;
   }
 }

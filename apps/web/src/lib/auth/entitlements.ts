@@ -1,5 +1,6 @@
 import { and, eq, schema, sql, type Database } from '@lst/db';
 import { FEATURES, resolveEntitlements, UNLIMITED } from '@lst/entitlements';
+import { applyRoleEntitlementBypass, getUserRole } from './authorization';
 
 export async function resolveUserEntitlements(db: Database, userId: string) {
   const [user] = await db
@@ -54,4 +55,10 @@ export async function resolveUserEntitlements(db: Database, userId: string) {
       expiresAt: row.expiresAt?.getTime(),
     })),
   );
+}
+
+export async function resolveEffectiveUserEntitlements(db: Database, userId: string) {
+  const [role, entitlements] = await Promise.all([getUserRole(db, userId), resolveUserEntitlements(db, userId)]);
+  if (!role || !entitlements || (role.key !== 'admin' && entitlements.plan === 'admin')) return null;
+  return applyRoleEntitlementBypass(role.key, entitlements);
 }

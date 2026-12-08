@@ -12,8 +12,13 @@ export async function GET(request: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
 
   const permissions = await getUserPermissions(getServerDb(), actor.id);
-  const all = hasPermission(permissions, 'meetings.metadata.read.all');
-  if (!all && !hasPermission(permissions, 'meetings.metadata.read.own')) {
+  const listAll = hasPermission(permissions, 'meetings.list.all');
+  const metadataAll = hasPermission(permissions, 'meetings.metadata.read.all');
+  const all = listAll && metadataAll;
+  const own =
+    (listAll || hasPermission(permissions, 'meetings.list.own')) &&
+    (metadataAll || hasPermission(permissions, 'meetings.metadata.read.own'));
+  if (!all && !own) {
     return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   }
 
@@ -38,7 +43,7 @@ export async function GET(request: NextRequest) {
     })
     .from(schema.meetings)
     .where(where)
-    .orderBy(asc(schema.meetings.startedAt))
+    .orderBy(asc(schema.meetings.startedAt), asc(schema.meetings.id))
     .limit(parsed.data.limit)
     .offset(parsed.data.offset);
 

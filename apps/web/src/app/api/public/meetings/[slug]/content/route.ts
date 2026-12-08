@@ -1,9 +1,10 @@
 import { and, asc, count, eq, gt, schema } from '@lst/db';
-import { requireFeature } from '@lst/entitlements';
+import { EntitlementError, requireFeature } from '@lst/entitlements';
 import { MeetingShareSlugParamsSchema, PublicMeetingContentRequestSchema } from '@lst/protocol/auth';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getServerDb } from '@/lib/auth/server';
-import { resolveUserEntitlements } from '@/lib/auth/entitlements';
+import { resolveEffectiveUserEntitlements } from '@/lib/auth/entitlements';
+import { canReadRetainedContent } from '@/lib/meetings/retention';
 import { verifySharePin } from '@/lib/shares/pin';
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
@@ -51,11 +52,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   await db.insert(schema.shareAccessLogs).values({ meetingId: share.meetingId, success: pinValid });
   if (!pinValid) return NextResponse.json({ error: 'invalid_pin' }, { status: 403 });
 
-  const entitlements = await resolveUserEntitlements(db, share.ownerId);
+  const entitlements = await resolveEffectiveUserEntitlements(db, share.ownerId);
   if (!entitlements) return NextResponse.json({ error: 'not_found' }, { status: 404 });
   try {
     requireFeature(entitlements, 'share.pin_link');
-  } catch {
+    requireFeature(entitlements, 'publish.live');
+  } catch (error) {
+    if (!(error instanceof EntitlementError)) throw error;
+    return NextResponse.json({ error: 'not_found' }, { status: 404 });
+  }
+  if (!canReadRetainedContent(entitlements, share)) {
     return NextResponse.json({ error: 'not_found' }, { status: 404 });
   }
 
@@ -68,7 +74,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     sourceLanguage: share.sourceLanguage,
   };
   if (share.status === 'ended' && !share.allowTranscriptAfter) {
-    return NextResponse.json({ meeting: metadata, segments: [], translations: [], summary: null });
+    return NextResponse.json(
+      { meeting: metadata, segments: [], translations: [], summary: null },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   }
 
   const [segments, translations, [summary]] = await Promise.all([

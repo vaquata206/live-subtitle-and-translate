@@ -1,11 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveEntitlements, type Entitlements } from '@lst/entitlements';
 
 const mocks = vi.hoisted(() => ({
   actor: { id: 'owner-1' },
   permissions: new Set<string>(),
   selections: [] as unknown[][],
   selectedFields: [] as unknown[],
+  where: vi.fn(),
+  limit: vi.fn(),
+  offset: vi.fn(),
+  orderBy: vi.fn(),
   insertValues: vi.fn(async () => undefined),
+  entitlements: null as Entitlements | null,
 }));
 
 vi.mock('@lst/db', () => {
@@ -33,6 +39,12 @@ vi.mock('../src/lib/auth/server', () => ({
       const result = mocks.selections.shift() ?? [];
       const builder: Record<string, unknown> = {};
       for (const method of ['from', 'where', 'orderBy', 'limit', 'offset']) builder[method] = () => builder;
+      for (const method of ['where', 'orderBy', 'limit', 'offset'] as const) {
+        builder[method] = (...args: unknown[]) => {
+          mocks[method](...args);
+          return builder;
+        };
+      }
       builder.then = (resolve: (value: unknown[]) => unknown) => Promise.resolve(resolve(result));
       return builder;
     },
@@ -43,17 +55,25 @@ vi.mock('../src/lib/auth/authorization', () => ({
   getUserPermissions: async () => mocks.permissions,
   hasPermission: (permissions: Set<string>, key: string) => permissions.has(key),
 }));
+vi.mock('../src/lib/auth/entitlements', () => ({
+  resolveEffectiveUserEntitlements: async () => mocks.entitlements,
+}));
 
 import { NextRequest } from 'next/server';
 import { GET as getMeetings } from '../src/app/api/meetings/route';
 import { GET as getContent } from '../src/app/api/meetings/[id]/content/route';
+import { GET as getMetadata } from '../src/app/api/meetings/[id]/route';
 
 describe('meeting metadata API', () => {
   beforeEach(() => {
-    mocks.permissions = new Set(['meetings.metadata.read.own']);
+    mocks.permissions = new Set(['meetings.list.own', 'meetings.metadata.read.own']);
     mocks.selections = [];
     mocks.selectedFields = [];
     mocks.insertValues.mockClear();
+    mocks.where.mockClear();
+    mocks.limit.mockClear();
+    mocks.offset.mockClear();
+    mocks.orderBy.mockClear();
   });
 
   it('scopes a user query to the owner and returns metadata fields only', async () => {
@@ -67,13 +87,52 @@ describe('meeting metadata API', () => {
     expect(JSON.stringify(mocks.selectedFields)).not.toMatch(/segments|translations|minutes|sourceUrl|pinHash/);
   });
 
+  it('applies status and pagination in the owner-scoped database query', async () => {
+    mocks.selections = [[]];
+
+    const response = await getMeetings(
+      new NextRequest('http://localhost/api/meetings?status=ended&limit=21&offset=20'),
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.where).toHaveBeenCalledWith([
+      ['ownerId', 'owner-1'],
+      ['status', 'ended'],
+    ]);
+    expect(mocks.limit).toHaveBeenCalledWith(21);
+    expect(mocks.offset).toHaveBeenCalledWith(20);
+    expect(mocks.orderBy).toHaveBeenCalledWith('startedAt', 'id');
+  });
+
   it('permits all-owner metadata only with the metadata all permission', async () => {
-    mocks.permissions = new Set(['meetings.metadata.read.all']);
+    mocks.permissions = new Set(['meetings.list.all', 'meetings.metadata.read.all']);
     mocks.selections = [[]];
 
     const response = await getMeetings(new NextRequest('http://localhost/api/meetings'));
 
     expect(response.status).toBe(200);
+  });
+
+  it('does not use all-owner scope when only one all-scope permission is granted', async () => {
+    mocks.permissions = new Set(['meetings.list.own', 'meetings.metadata.read.all']);
+    mocks.selections = [[]];
+    await getMeetings(new NextRequest('http://localhost/api/meetings?status=live'));
+    expect(mocks.where).toHaveBeenCalledWith([
+      ['ownerId', 'owner-1'],
+      ['status', 'live'],
+    ]);
+  });
+
+  it('scopes detail metadata to the owner without selecting content fields', async () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    mocks.selections = [[{ id, ownerId: 'owner-1', title: 'Synthetic' }]];
+    const response = await getMetadata(new Request('http://localhost'), { params: Promise.resolve({ id }) });
+    expect(response.status).toBe(200);
+    expect(mocks.where).toHaveBeenCalledWith([
+      ['id', id],
+      ['ownerId', 'owner-1'],
+    ]);
+    expect(JSON.stringify(mocks.selectedFields)).not.toMatch(/text|minutes|sourceUrl|pinHash/);
   });
 });
 
@@ -81,15 +140,25 @@ describe('meeting content API', () => {
   beforeEach(() => {
     mocks.permissions = new Set(['meetings.content.read.own']);
     mocks.selections = [];
+    mocks.selectedFields = [];
     mocks.insertValues.mockReset().mockResolvedValue(undefined);
+    mocks.entitlements = resolveEntitlements({ code: 'user', features: {} });
   });
 
   it('allows an admin to read owned meeting content and audits before returning it', async () => {
+    mocks.entitlements = resolveEntitlements({ code: 'admin', features: { 'history.retention_days': -1 } });
     mocks.selections = [
-      [{ id: '00000000-0000-4000-8000-000000000001', ownerId: 'owner-1' }],
+      [
+        {
+          id: '00000000-0000-4000-8000-000000000001',
+          ownerId: 'owner-1',
+          status: 'ended',
+          endedAt: new Date('2020-01-01'),
+        },
+      ],
       [{ id: 'segment-1', text: 'synthetic content' }],
       [],
-      [{ minutes: { title: 'synthetic minutes' } }],
+      [],
     ];
 
     const response = await getContent(new Request('http://localhost'), {
@@ -126,7 +195,7 @@ describe('meeting content API', () => {
 
   it('does not return content when the read audit write fails', async () => {
     mocks.selections = [
-      [{ id: '00000000-0000-4000-8000-000000000001', ownerId: 'owner-1' }],
+      [{ id: '00000000-0000-4000-8000-000000000001', ownerId: 'owner-1', status: 'live', endedAt: null }],
       [{ text: 'private' }],
       [],
       [],
@@ -139,5 +208,38 @@ describe('meeting content API', () => {
 
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'request_failed' });
+  });
+
+  it('denies and audits expired content without querying content', async () => {
+    mocks.entitlements = resolveEntitlements({ code: 'user', features: { 'history.retention_days': 1 } });
+    mocks.selections = [
+      [
+        {
+          id: '00000000-0000-4000-8000-000000000001',
+          ownerId: 'owner-1',
+          status: 'ended',
+          endedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+        },
+      ],
+    ];
+    const response = await getContent(new Request('http://localhost'), {
+      params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000001' }),
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'retention_expired' });
+    expect(mocks.insertValues).toHaveBeenCalledWith(expect.objectContaining({ data: { reasonCode: 'retention' } }));
+    expect(mocks.selectedFields).toHaveLength(1);
+  });
+
+  it('denies and audits a missing content permission', async () => {
+    mocks.permissions = new Set();
+    mocks.selections = [[{ id: '00000000-0000-4000-8000-000000000001', ownerId: 'owner-1' }]];
+    const response = await getContent(new Request('http://localhost'), {
+      params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000001' }),
+    });
+    expect(response.status).toBe(403);
+    expect(mocks.insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { reasonCode: 'missing_permission' } }),
+    );
   });
 });

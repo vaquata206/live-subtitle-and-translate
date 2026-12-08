@@ -64,6 +64,10 @@ Kiểm thử giao diện: chạy `corepack pnpm --filter @lst/web test:e2e:insta
 
 Kiểm thử dashboard đã đăng nhập: đặt `DB_TEST_ADMIN_URL` trỏ tới PostgreSQL trên loopback có tên database bắt đầu bằng `test`, rồi chạy `corepack pnpm --filter @lst/web test:e2e:app`. Bộ kiểm thử tạo database tạm, seed người dùng giả và tự dọn database sau khi hoàn tất. Để quay lại nội dung `/app` trước PR7, đặt `APP_DASHBOARD_V1_ENABLED=false`.
 
+Danh sách `/app/meetings` lọc cuộc họp đang diễn ra hoặc đã kết thúc và phân trang phía server; phạm vi dữ liệu vẫn theo quyền metadata của tài khoản.
+Nội dung cuộc họp đã kết thúc chỉ đọc được trong `history.retention_days` tính từ lúc kết thúc; cuộc họp live vẫn đọc được với mức `0`. Viewer công khai chịu cùng giới hạn của chủ cuộc họp. Chi tiết xem [quyết định retention](docs/v1/decisions.md#thời-hạn-xem-nội-dung-cuộc-họp--đã-chốt-trong-pr-8).
+Để tắt giao diện và điều hướng cuộc họp, đặt `APP_MEETINGS_V1_ENABLED=false`; dữ liệu và API hiện có không bị xóa.
+
 ## Lộ trình
 
 1. **Nền tảng** (đã xong): monorepo, tách package dùng chung, khung các app, design system, Docker dev, CI, công cụ cho agent.

@@ -11,6 +11,7 @@ export default defineConfig({
   reporter: 'list',
   use: {
     ...devices['Desktop Chrome'],
+    channel: 'chromium',
     baseURL: 'http://localhost:3011',
     reducedMotion: 'reduce',
     trace: 'retain-on-failure',

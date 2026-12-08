@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { eq, schema } from '@lst/db';
-import { redirect } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { getCurrentUser, getServerDb } from '@/lib/auth/server';
 import { MeetingsList } from './meetings-list';
 
@@ -10,6 +10,7 @@ export const metadata: Metadata = {
 };
 
 export default async function MeetingsPage() {
+  if (process.env.APP_MEETINGS_V1_ENABLED === 'false') notFound();
   const user = await getCurrentUser();
   if (!user) redirect('/login?returnTo=%2Fapp%2Fmeetings');
 

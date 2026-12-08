@@ -54,7 +54,154 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(page.getByText('Synthetic PR7 owner meeting')).toBeVisible();
     await expect(page.getByText('Synthetic PR7 other meeting')).toHaveCount(0);
     await expect(page.getByText('Synthetic PR7 admin meeting')).toHaveCount(0);
-    await expect(page.getByText('Đang diễn ra')).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Đang diễn ra' })).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('tab', { name: 'Đã kết thúc' }).click();
+    await expect(page.getByRole('link', { name: 'Synthetic expired owner meeting' })).toBeVisible();
+    await expect(page.getByText('Synthetic PR7 other meeting')).toHaveCount(0);
+  });
+
+  test('owner detail shows real subtitles, translations and minutes and denies expired history', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/app/meetings');
+    await page.getByRole('link', { name: 'Synthetic PR7 owner meeting' }).click();
+    await expect(page.getByRole('heading', { name: 'Thông tin cuộc họp' })).toBeVisible();
+    await expect(page.getByText('Synthetic subtitle')).toBeVisible();
+    await expect(page.getByText('Synthetic translation')).toBeVisible();
+    await expect(page.getByText('Synthetic decision')).toBeVisible();
+    await expect(page.getByText('Synthetic action')).toBeVisible();
+    await expectNoAccessibilityViolations(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(
+      0,
+    );
+    const id = page.url().split('/').pop();
+    const metadata = await page.request.get(`/api/meetings/${id}`);
+    expect(metadata.status()).toBe(200);
+    expect(await metadata.text()).not.toMatch(/Synthetic subtitle|Synthetic translation|Synthetic summary/);
+
+    await page.getByRole('link', { name: 'Quay lại cuộc họp' }).click();
+    await page.getByRole('tab', { name: 'Đã kết thúc' }).click();
+    await page.getByRole('link', { name: 'Synthetic expired owner meeting' }).click();
+    await expect(page.getByText(/hết thời hạn lưu trữ/)).toBeVisible();
+    await expect(page.getByText('Synthetic subtitle')).toHaveCount(0);
+  });
+
+  test('admin sees other metadata only, but can read own old content and share with a PIN', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
+    await page.goto('/app/meetings');
+    await page.getByRole('link', { name: 'Synthetic PR7 owner meeting' }).click();
+    await expect(page.getByText('Bạn chỉ có thể xem thông tin của cuộc họp này.')).toBeVisible();
+    const otherId = page.url().split('/').pop();
+    expect((await page.request.get(`/api/meetings/${otherId}/content`)).status()).toBe(403);
+    await expect(page.getByText('Synthetic subtitle')).toHaveCount(0);
+
+    await page.getByRole('link', { name: 'Quay lại cuộc họp' }).click();
+    await page.getByRole('tab', { name: 'Đã kết thúc' }).click();
+    await page.getByRole('link', { name: 'Synthetic old admin meeting' }).click();
+    await expect(page.getByText('Synthetic subtitle')).toBeVisible();
+    await expect(page.getByText('Synthetic summary')).toBeVisible();
+    await page.getByLabel('Mã truy cập (6–12 chữ số)').fill('123456');
+    await page.getByRole('button', { name: 'Tạo hoặc đổi mã chia sẻ' }).click();
+    const shareLink = page.getByRole('link', { name: /^\/m\// });
+    await expect(shareLink).toBeVisible();
+    const firstShare = await shareLink.getAttribute('href');
+    if (!firstShare) throw new Error('The first synthetic share was not created.');
+    await shareLink.click();
+    await page.getByLabel('Mã truy cập riêng').fill('654321');
+    await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+    await expect(page.getByText(/Mã truy cập không hợp lệ/)).toBeVisible();
+    await page.getByLabel('Mã truy cập riêng').fill('123456');
+    await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+    await expect(page.getByText('Synthetic subtitle')).toBeVisible();
+
+    await page.goto('/app/meetings');
+    await page.getByRole('link', { name: 'Synthetic PR7 admin meeting' }).click();
+    await expect(page.getByRole('heading', { name: 'Synthetic PR7 admin meeting', level: 1 })).toBeVisible();
+    const secondId = page.url().split('/').pop();
+    const secondShareResponse = await page.request.put(`/api/meetings/${secondId}/share`, {
+      data: { pin: '654321' },
+    });
+    expect(secondShareResponse.status()).toBe(200);
+    const secondShare = (await secondShareResponse.json()) as { slug: string };
+    const firstSlug = firstShare.split('/').pop();
+    expect(
+      (
+        await page.request.post(`/api/public/meetings/${secondShare.slug}/content`, { data: { pin: '123456' } })
+      ).status(),
+    ).toBe(403);
+    expect(
+      (await page.request.post(`/api/public/meetings/${firstSlug}/content`, { data: { pin: '654321' } })).status(),
+    ).toBe(403);
+    expect(
+      (
+        await page.request.post(`/api/public/meetings/${secondShare.slug}/content`, { data: { pin: '654321' } })
+      ).status(),
+    ).toBe(200);
+  });
+
+  test('custom roles do not bypass retention', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR8_CUSTOM_TOKEN);
+    await page.goto('/app/meetings');
+    await page.getByRole('tab', { name: 'Đã kết thúc' }).click();
+    await page.getByRole('link', { name: 'Synthetic old custom meeting' }).click();
+    await expect(page.getByText(/hết thời hạn lưu trữ/)).toBeVisible();
+  });
+
+  test('admin meeting tabs use all-owner metadata and the selected server status', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
+    await page.goto('/app/meetings');
+    await expect(page.getByText('Synthetic PR7 owner meeting')).toBeVisible();
+    await expect(page.getByText('Synthetic PR7 admin meeting')).toBeVisible();
+    await expect(page.getByText('Synthetic PR7 other meeting')).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Đã kết thúc' }).click();
+    await expect(page.getByText('Synthetic PR7 other meeting')).toBeVisible();
+    await expect(page.getByText('Synthetic PR7 owner meeting')).toHaveCount(0);
+  });
+
+  test('meeting tabs and pagination send server filters and support keyboard navigation', async ({ page }) => {
+    const queries: string[] = [];
+    await page.route('**/api/meetings?*', async (route) => {
+      const url = new URL(route.request().url());
+      queries.push(url.search);
+      const status = url.searchParams.get('status');
+      const offset = Number(url.searchParams.get('offset'));
+      const count = status === 'live' && offset === 0 ? 21 : 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          meetings: Array.from({ length: count }, (_, index) => ({
+            id: `${status}-${offset + index}`,
+            title: `Synthetic ${status} ${offset + index}`,
+            platform: null,
+            status,
+            startedAt: '2026-01-01T00:00:00.000Z',
+            endedAt: null,
+          })),
+        }),
+      });
+    });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/app/meetings');
+    await expect(page.getByText('Synthetic live 0')).toBeVisible();
+    await expect(page.getByText('Synthetic live 20')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Trang sau' }).click();
+    await expect(page.getByText('Synthetic live 20')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Trang sau' })).toBeDisabled();
+    expect(queries).toContain('?status=live&limit=21&offset=20');
+
+    const liveTab = page.getByRole('tab', { name: 'Đang diễn ra' });
+    await liveTab.focus();
+    await page.keyboard.press('ArrowRight');
+    const endedTab = page.getByRole('tab', { name: 'Đã kết thúc' });
+    await expect(endedTab).toBeFocused();
+    await expect(endedTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('Synthetic ended 0')).toBeVisible();
+    expect(queries).toContain('?status=ended&limit=21&offset=0');
+    await expectNoAccessibilityViolations(page);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    ).toBeLessThanOrEqual(0);
   });
 
   test('dashboard announces loading, empty, and recoverable error states', async ({ page }) => {
@@ -77,6 +224,7 @@ test.describe('PR7 app dashboard and shell', () => {
 
     await page.goto('/app');
     await expect(page.getByRole('status').filter({ hasText: 'Đang tải số liệu' })).toBeVisible();
+    await expect.poll(() => Boolean(releaseMetrics)).toBe(true);
     if (!releaseMetrics) throw new Error('The metrics request did not start.');
     releaseMetrics();
     await expect(page.getByText('Chưa có hoạt động được ghi nhận trong kỳ này.')).toBeVisible();
@@ -88,7 +236,7 @@ test.describe('PR7 app dashboard and shell', () => {
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'failed' }) });
     });
     await page.reload();
-    await expect(page.getByRole('alert')).toContainText('Không tải được số liệu.');
+    await expect(page.getByRole('alert').filter({ hasText: 'Không tải được số liệu.' })).toBeVisible();
     await page.getByRole('button', { name: 'Thử lại' }).click();
     await expect.poll(() => requestCount).toBeGreaterThan(1);
   });

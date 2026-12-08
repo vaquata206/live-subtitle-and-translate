@@ -34,3 +34,11 @@ Catalog permission typed, có phiên bản trong code là nguồn sự thật; m
 - Nhược điểm: thêm/sửa key cần phát hành code và seed tương ứng; phải quản lý phiên bản catalog để các instance chạy lệch phiên bản không diễn giải sai dữ liệu.
 
 Phương án DB làm catalog có thẩm quyền không được chọn vì tăng rủi ro drift giữa schema/seed/code, cần kiểm tra nghiêm ngặt key lạ ở mọi điểm đọc và khó đảm bảo type safety.
+
+## Thời hạn xem nội dung cuộc họp — đã chốt trong PR 8
+
+- Cuộc họp đang diễn ra cho phép đọc nội dung theo permission, kể cả khi `history.retention_days` là `0`.
+- Cuộc họp đã kết thúc được đọc trong khoảng thời gian tính từ `ended_at`; khi đạt thời hạn thì chặn. `0` chặn ngay sau khi kết thúc; `-1` là không giới hạn.
+- Nếu cuộc họp đã kết thúc nhưng không có `ended_at` hợp lệ, không trả nội dung. Metadata vẫn theo permission riêng.
+- Viewer công khai tuân theo retention của chủ cuộc họp và cần mã riêng, `publish.live` và `share.pin_link`. Admin bỏ qua retention nhưng chỉ đọc nội dung meeting của chính mình.
+- Các quy tắc này chỉ chặn quyền đọc, không xóa dữ liệu. Role tùy chỉnh không được bypass entitlement.

@@ -1,14 +1,19 @@
 'use client';
 
 import { AlertCircle, CalendarClock, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import styles from './meetings-list.module.css';
+
+const PAGE_SIZE = 20;
+const MAX_OFFSET = 10_000;
+type MeetingStatus = 'live' | 'ended';
 
 type Meeting = {
   id: string;
   title: string;
   platform: string | null;
-  status: 'live' | 'ended';
+  status: MeetingStatus;
   startedAt: string;
   endedAt: string | null;
 };
@@ -20,14 +25,20 @@ function errorText(status: number) {
 }
 
 export function MeetingsList({ timezone }: { timezone: string }) {
+  const [status, setStatus] = useState<MeetingStatus>('live');
+  const [offset, setOffset] = useState(0);
   const [requestResult, setRequestResult] = useState<{
-    key: number;
+    key: string;
     meetings?: Meeting[];
     error?: string;
   } | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const currentResult = requestResult?.key === reloadKey ? requestResult : null;
-  const meetings = currentResult?.meetings ?? null;
+  const tabRefs = useRef<Record<MeetingStatus, HTMLButtonElement | null>>({ live: null, ended: null });
+  const requestKey = `${status}:${offset}:${reloadKey}`;
+  const currentResult = requestResult?.key === requestKey ? requestResult : null;
+  const results = currentResult?.meetings ?? null;
+  const meetings = results?.slice(0, PAGE_SIZE) ?? null;
+  const hasNext = (results?.length ?? 0) > PAGE_SIZE && offset < MAX_OFFSET;
   const error = currentResult?.error ?? '';
   const loading = currentResult === null;
   const dateFormatter = new Intl.DateTimeFormat('vi-VN', {
@@ -38,23 +49,37 @@ export function MeetingsList({ timezone }: { timezone: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
+    const params = new URLSearchParams({ status, limit: String(PAGE_SIZE + 1), offset: String(offset) });
 
-    fetch('/api/meetings?limit=50&offset=0', { signal: controller.signal })
+    fetch(`/api/meetings?${params}`, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) {
-          setRequestResult({ key: reloadKey, error: errorText(response.status) });
+          setRequestResult({ key: requestKey, error: errorText(response.status) });
           return;
         }
         const result = (await response.json()) as { meetings: Meeting[] };
-        setRequestResult({ key: reloadKey, meetings: result.meetings });
+        setRequestResult({ key: requestKey, meetings: result.meetings });
       })
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return;
-        setRequestResult({ key: reloadKey, error: 'Không thể kết nối để tải danh sách cuộc họp. Hãy thử lại.' });
+        setRequestResult({ key: requestKey, error: 'Không thể kết nối để tải danh sách cuộc họp. Hãy thử lại.' });
       });
 
     return () => controller.abort();
-  }, [reloadKey]);
+  }, [status, offset, requestKey]);
+
+  function selectStatus(next: MeetingStatus) {
+    setStatus(next);
+    setOffset(0);
+  }
+
+  function handleTabKey(event: KeyboardEvent<HTMLButtonElement>) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 'live' : event.key === 'End' ? 'ended' : status === 'live' ? 'ended' : 'live';
+    selectStatus(next);
+    tabRefs.current[next]?.focus();
+  }
 
   return (
     <section className={styles.page} aria-labelledby="meetings-title">
@@ -67,50 +92,80 @@ export function MeetingsList({ timezone }: { timezone: string }) {
         <CalendarClock size={30} aria-hidden="true" />
       </header>
 
-      <div className={styles.listHeading}>
-        <h2>Cuộc họp đã ghi nhận</h2>
-        <span>Tối đa 50 cuộc họp</span>
-      </div>
-
-      {loading && meetings === null ? (
-        <p className={styles.notice} role="status">
-          Đang tải cuộc họp…
-        </p>
-      ) : error ? (
-        <div className={styles.errorState} role="alert">
-          <AlertCircle size={20} aria-hidden="true" />
-          <p>{error}</p>
-          <button type="button" onClick={() => setReloadKey((value) => value + 1)}>
-            <RefreshCw size={16} aria-hidden="true" />
-            Thử lại
+      <div className={styles.tabs} role="tablist" aria-label="Trạng thái cuộc họp">
+        {(['live', 'ended'] as const).map((value) => (
+          <button
+            key={value}
+            ref={(element) => {
+              tabRefs.current[value] = element;
+            }}
+            type="button"
+            role="tab"
+            id={`meetings-tab-${value}`}
+            aria-controls="meetings-panel"
+            aria-selected={status === value}
+            tabIndex={status === value ? 0 : -1}
+            onClick={() => selectStatus(value)}
+            onKeyDown={handleTabKey}
+          >
+            {value === 'live' ? 'Đang diễn ra' : 'Đã kết thúc'}
           </button>
-        </div>
-      ) : meetings?.length ? (
-        <ul className={styles.meetingList} aria-busy={loading}>
-          {meetings.map((meeting) => (
-            <li className={styles.meeting} key={meeting.id}>
-              <div className={styles.meetingMark} aria-hidden="true">
-                <span className={meeting.status === 'live' ? styles.liveDot : styles.endedDot} />
-              </div>
-              <div className={styles.meetingBody}>
-                <h3>{meeting.title}</h3>
-                <p>
-                  {meeting.platform || 'Không rõ nền tảng'}
-                  <span aria-hidden="true"> · </span>
-                  {dateFormatter.format(new Date(meeting.startedAt))}
-                </p>
-              </div>
-              <span className={meeting.status === 'live' ? styles.liveStatus : styles.endedStatus}>
-                {meeting.status === 'live' ? 'Đang diễn ra' : 'Đã kết thúc'}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : meetings ? (
-        <p className={styles.emptyState} role="status">
-          Chưa có cuộc họp nào được ghi nhận.
-        </p>
-      ) : null}
+        ))}
+      </div>
+      <div role="tabpanel" id="meetings-panel" aria-labelledby={`meetings-tab-${status}`} tabIndex={0}>
+        {loading ? (
+          <p className={styles.notice} role="status">
+            Đang tải cuộc họp…
+          </p>
+        ) : error ? (
+          <div className={styles.errorState} role="alert">
+            <AlertCircle size={20} aria-hidden="true" />
+            <p>{error}</p>
+            <button type="button" onClick={() => setReloadKey((value) => value + 1)}>
+              <RefreshCw size={16} aria-hidden="true" />
+              Thử lại
+            </button>
+          </div>
+        ) : meetings?.length ? (
+          <ul className={styles.meetingList} aria-busy={loading}>
+            {meetings.map((meeting) => (
+              <li className={styles.meeting} key={meeting.id}>
+                <div className={styles.meetingMark} aria-hidden="true">
+                  <span className={meeting.status === 'live' ? styles.liveDot : styles.endedDot} />
+                </div>
+                <div className={styles.meetingBody}>
+                  <h3>
+                    <Link href={`/app/meetings/${encodeURIComponent(meeting.id)}`}>{meeting.title}</Link>
+                  </h3>
+                  <p>
+                    {meeting.platform || 'Không rõ nền tảng'}
+                    <span aria-hidden="true"> · </span>
+                    {dateFormatter.format(new Date(meeting.startedAt))}
+                  </p>
+                </div>
+                <span className={meeting.status === 'live' ? styles.liveStatus : styles.endedStatus}>
+                  {meeting.status === 'live' ? 'Đang diễn ra' : 'Đã kết thúc'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : meetings ? (
+          <p className={styles.emptyState} role="status">
+            {status === 'live' ? 'Không có cuộc họp đang diễn ra.' : 'Chưa có cuộc họp đã kết thúc.'}
+          </p>
+        ) : null}
+        {!loading && !error && (
+          <nav className={styles.pagination} aria-label="Phân trang cuộc họp">
+            <button type="button" disabled={offset === 0} onClick={() => setOffset((value) => value - PAGE_SIZE)}>
+              Trang trước
+            </button>
+            <span>Trang {offset / PAGE_SIZE + 1}</span>
+            <button type="button" disabled={!hasNext} onClick={() => setOffset((value) => value + PAGE_SIZE)}>
+              Trang sau
+            </button>
+          </nav>
+        )}
+      </div>
     </section>
   );
 }

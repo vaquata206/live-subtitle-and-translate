@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { and, eq, schema, sql } from '@lst/db';
-import { requireFeature } from '@lst/entitlements';
+import { EntitlementError, requireFeature } from '@lst/entitlements';
 import { MeetingIdParamsSchema, MeetingShareUpdateSchema } from '@lst/protocol/auth';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getCurrentUser, getServerDb } from '@/lib/auth/server';
-import { resolveUserEntitlements } from '@/lib/auth/entitlements';
+import { resolveEffectiveUserEntitlements } from '@/lib/auth/entitlements';
 import { hashSharePin } from '@/lib/shares/pin';
 
 export async function PUT(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -21,11 +21,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     .where(and(eq(schema.meetings.id, parsedParams.data.id), eq(schema.meetings.ownerId, actor.id)))
     .limit(1);
   if (!meeting) return NextResponse.json({ error: 'not_found' }, { status: 404 });
-  const entitlements = await resolveUserEntitlements(db, actor.id);
+  const entitlements = await resolveEffectiveUserEntitlements(db, actor.id);
   if (!entitlements) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
   try {
     requireFeature(entitlements, 'share.pin_link');
-  } catch {
+    requireFeature(entitlements, 'publish.live');
+  } catch (error) {
+    if (!(error instanceof EntitlementError)) throw error;
     return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   }
 
