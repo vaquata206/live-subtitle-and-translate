@@ -13,6 +13,7 @@ Chrome extension (Manifest V3) hiển thị **phụ đề trực tiếp**, **nh�
   - **OpenAI**: cần API key, dịch tự nhiên hơn.
 - 👀 3 chế độ xem: Song ngữ / Bản gốc / Bản dịch. Có chỉnh cỡ chữ, ẩn/hiện thời gian và giao diện sáng/tối theo hệ thống.
 - 💾 Tự động lưu transcript (tối đa 100 phiên gần nhất). Có thể xem lại, sao chép, xuất **TXT** / **SRT** hoặc xoá.
+- Các tính năng cục bộ không cần tài khoản; đăng nhập chỉ cần khi chia sẻ cuộc họp lên web.
 - 🧾 **Tóm tắt & Biên bản cuộc họp** (tab _Tóm tắt & Biên bản_ trong Side Panel):
   - **Tóm tắt nhanh**: chỉ chạy khi bấm _⚡ Tóm tắt ngay_. Có thể bật _Tự cập nhật_ theo chu kỳ (mặc định tắt). Mỗi lần chỉ xử lý phần transcript mới.
   - **Biên bản**: tóm tắt, thành phần tham dự, nội dung thảo luận, quyết định, công việc cần làm (người phụ trách, thời hạn), vấn đề còn tồn đọng, bước tiếp theo. Mỗi mục có mốc thời gian để đối chiếu transcript.
@@ -46,6 +47,18 @@ pnpm --filter @lst/extension build
 Panel vẫn mở khi bạn chuyển sang tab khác. Muốn ghi âm tab mới, hãy **bấm icon extension một lần trên tab mới** rồi bấm Bắt đầu. Nếu bạn bấm Bắt đầu trước và gặp thông báo cấp quyền, chỉ cần bấm icon: phụ đề sẽ tự bắt đầu. Quyền này mất khi tab tải sang trang khác; khi đó chỉ cần bấm icon lại.
 
 Phím tắt: **Alt+Shift+S** bật/tắt phụ đề trên tab hiện tại. Có thể đổi tại `chrome://extensions/shortcuts`.
+
+### Chia sẻ cuộc họp lên web
+
+Luồng nghiệp vụ mục tiêu (các task triển khai ở [docs/v1/tasks.md](../../docs/v1/tasks.md)):
+
+1. URL web của dự án được cấu hình khi build extension bằng tham số `VITE_WEB_APP_URL`; người dùng không phải tự nhập URL realtime hoặc token.
+2. Người dùng đăng nhập Google trong extension bằng tài khoản web. Đăng nhập không bắt buộc để ghi âm, tạo phụ đề, dịch hoặc lưu phiên cục bộ.
+3. Khi đang có phiên, người dùng bấm **Chia sẻ cuộc họp**. Extension yêu cầu đăng nhập và server kiểm tra entitlement `publish.live` cùng `share.pin_link`. Nếu chưa đăng nhập hoặc thiếu quyền, extension báo rõ lý do và không bắt đầu đồng bộ; phiên cục bộ vẫn tiếp tục.
+4. Khi được phép, extension bắt đầu gửi cuộc họp lên web và cung cấp đường dẫn viewer cùng PIN riêng 6–12 chữ số cho cuộc họp.
+5. Người xem không cần tài khoản, nhưng phải nhập PIN để xem cuộc họp realtime. Viewer chỉ truy cập được khi cuộc họp đang diễn ra; sau khi dừng, link/PIN không cấp quyền xem nội dung.
+
+Đây là nghiệp vụ đích, chưa phải mô tả hành vi hiện tại của extension. Hiện tại cài đặt extension vẫn có các trường nhập thủ công cho địa chỉ realtime và token đồng bộ; các task trong lộ trình thay luồng đó bằng đăng nhập và chia sẻ chủ động.
 
 ### Tóm tắt & xuất biên bản
 

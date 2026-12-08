@@ -103,7 +103,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 **Chấp nhận được khi:**
 
-- Luồng extension → realtime → DB lưu meeting/content thực tế và API web đọc được theo owner/quyền share; public viewer xác thực mã riêng theo meeting; không dùng mock.
+- Luồng extension → realtime → DB lưu meeting/content thực tế và API web đọc được theo owner/quyền share; public viewer xác thực PIN 6–12 chữ số riêng theo meeting và chỉ đọc khi meeting live; không dùng mock.
 - Resume/retry meeting idempotent theo meeting ID/sequence.
 - Usage event có source-event key duy nhất, units rõ ràng và không chứa transcript/minutes.
 - Retry cùng source key không tăng usage hai lần; event và counter cập nhật transactionally hoặc rollup rebuild được.
@@ -159,13 +159,71 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - Danh sách scope own/all theo permission; filter/pagination áp dụng server-side.
 - Click item mở detail route; metadata và content được fetch theo permission riêng.
 - Admin chỉ thấy metadata meeting người khác; admin đọc content meeting của mình như owner.
-- Admin bỏ qua `history.retention_days`; user/custom role vẫn bị enforce phía server. Public share yêu cầu mã truy cập riêng cho từng meeting và entitlement phù hợp.
+- Admin bỏ qua `history.retention_days`; user/custom role vẫn bị enforce phía server. Public share yêu cầu PIN riêng và entitlement phù hợp, chỉ cho phép đọc khi meeting live.
 
-**Test bắt buộc:** own/all scope, live/ended, admin bypass và user bị retention deny, content permission denied/audited, public viewer đúng/sai mã theo từng meeting, transcript/minutes không rò trong metadata response/log, axe/mobile.
+**Test bắt buộc:** own/all scope, live/ended, admin bypass và user bị retention deny, content permission denied/audited, public viewer đúng/sai PIN theo từng meeting và ended meeting bị từ chối, transcript/minutes không rò trong metadata response/log, axe/mobile.
 
 **Dự kiến chạm:** `apps/web/src/app/app/meetings/`, `apps/web/src/app/api/`, `packages/protocol/src/`, các tests/e2e tương ứng.
 
 **Quay lại:** disable meeting routes/navigation; giữ meeting/content/audit data nguyên trạng.
+
+## PR 9 — Cấu hình URL web và đăng nhập Google trên extension
+
+**Phụ thuộc:** đăng nhập Google và cấp token extension ở web; nền tảng realtime/persistence (PR 5 hoặc chức năng tương đương).
+
+**Mục tiêu:** bỏ yêu cầu người dùng tự nhập địa chỉ realtime và token; cho phép đăng nhập extension bằng tài khoản Google hiện có trên web.
+
+**Chấp nhận được khi:**
+
+- `VITE_WEB_APP_URL` là tham số build-time, được kiểm tra rõ khi thiếu/sai định dạng và dùng để gọi web/auth endpoint; không nhúng secret vào bundle.
+- Người dùng đăng nhập bằng Google và được gắn đúng tài khoản web; extension dùng token ngắn hạn có scope phù hợp thay vì lưu Google credential.
+- Có trạng thái đăng nhập, đăng xuất, hết hạn phiên và thông báo lỗi; thao tác local không yêu cầu đăng nhập.
+- Luồng OAuth phù hợp với Chrome extension và không dựa vào việc chia sẻ cookie phiên web một cách ngầm định.
+
+**Test bắt buộc:** login thành công/hủy/thất bại, tài khoản được ánh xạ đúng, token hết hạn/từ chối, URL thiếu/sai, đăng xuất xóa token; các luồng capture cục bộ vẫn chạy khi chưa đăng nhập.
+
+**Dự kiến chạm:** `apps/extension/vite.config.ts`, cấu hình build, `apps/extension/src/options/`, `apps/extension/src/sidepanel/`, `apps/web/src/app/api/auth/`, `apps/web/src/lib/auth/`, protocol/tests liên quan.
+
+**Quay lại:** tắt login extension; giữ đăng nhập web hiện có và hoạt động cục bộ của extension. Không ghi log token/credential.
+
+## PR 10 — Chia sẻ tường minh từ extension
+
+**Phụ thuộc:** PR 9 và publisher/persistence realtime.
+
+**Mục tiêu:** thêm nút **Chia sẻ cuộc họp** để người dùng chủ động bật đồng bộ cho phiên đang chạy; capture không tự publish.
+
+**Chấp nhận được khi:**
+
+- Nút chỉ dùng được với phiên đang hoạt động. Chưa đăng nhập thì thông báo yêu cầu đăng nhập; thiếu `publish.live` hoặc `share.pin_link` thì thông báo không đủ quyền.
+- Server là nơi quyết định quyền; các nhánh denied không tạo share, không mở publisher và không gửi transcript ra web. Phiên ghi âm cục bộ vẫn tiếp tục.
+- Khi được phép, server tạo/định danh meeting, bật publisher và trả về đường dẫn viewer cùng PIN riêng 6–12 chữ số; extension hiển thị để người dùng sao chép/chia sẻ.
+- Chỉ gửi segment phát sinh sau khi server chấp nhận chia sẻ; không đồng bộ ngược transcript đã có trước đó trong phiên.
+- Lỗi tạo share/kết nối được hiển thị rõ và có thể thử lại mà không tạo meeting/share trùng.
+
+**Test bắt buộc:** chưa đăng nhập, thiếu từng entitlement, server lỗi, chia sẻ thành công, capture không tự publish, retry idempotent, stop capture và không gửi content trước khi cấp quyền.
+
+**Dự kiến chạm:** `apps/extension/src/sidepanel/`, `apps/extension/src/background/`, `apps/extension/src/background/publisher.ts`, `apps/web/src/app/api/meetings/`, `apps/realtime/src/`, `packages/protocol/src/` và tests.
+
+**Quay lại:** tắt nút/endpoint share mới; capture local tiếp tục hoạt động và không tự bật lại publisher.
+
+## PR 11 — PIN viewer chỉ truy cập khi live
+
+**Phụ thuộc:** PR 10 và viewer/share API hiện có.
+
+**Mục tiêu:** bảo đảm link + PIN chỉ cho người xem không đăng nhập truy cập cuộc họp đang live; kết thúc phiên thì thu hồi quyền xem công khai.
+
+**Chấp nhận được khi:**
+
+- Viewer vẫn không yêu cầu đăng nhập, nhưng luôn yêu cầu PIN 6–12 chữ số hợp lệ của đúng cuộc họp.
+- Server từ chối trước khi trả metadata/content nếu PIN sai, share không hợp lệ hoặc meeting đã ended; không dựa vào trạng thái UI phía client.
+- Viewer đang mở bị ngắt hoặc không nhận thêm nội dung khi meeting kết thúc; reload sau khi ended cũng bị từ chối.
+- Trang chi tiết riêng của owner tiếp tục tuân theo permission và `history.retention_days`; thay đổi này chỉ giới hạn public viewer.
+
+**Test bắt buộc:** PIN đúng/sai, meeting live/ended, link/PIN bị từ chối sau khi kết thúc, viewer đang mở khi stop, không rò content qua lỗi/metadata/API, retention của owner không đổi.
+
+**Dự kiến chạm:** `apps/web/src/app/m/[slug]/`, `apps/web/src/app/api/public/meetings/`, `apps/realtime/src/`, protocol/tests/e2e.
+
+**Quay lại:** tắt public viewer hoặc route share mới; không nới quyền lịch sử owner hay các kiểm tra entitlement khác.
 
 ## Điều kiện thứ tự
 
@@ -176,3 +234,4 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - PR 5 ingest qua WebSocket `/v1/publish`; token opaque 1 giờ được cấp sau khi kiểm tra entitlement, event có sequence bền vững trong PostgreSQL.
 - PR 6 cần PR 5; units và kỳ báo cáo được định nghĩa trong `usage-metrics.md`.
 - PR 7/8 chỉ hiển thị trạng thái mà API server thực sự hỗ trợ.
+- PR 9 → PR 10 → PR 11 theo thứ tự; PR 10 phụ thuộc publisher/persistence, PR 11 chỉ thay đổi quyền truy cập của public viewer, không thay đổi lịch sử owner.

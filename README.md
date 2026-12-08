@@ -2,8 +2,8 @@
 
 Phụ đề trực tiếp, dịch song ngữ và biên bản cuộc họp cho Google Meet, Microsoft Teams, Zoom web và mọi tab có âm thanh. Gồm:
 
-- **Chrome extension** ([apps/extension](apps/extension/README.md)): bắt âm thanh tab, phụ đề, dịch, tóm tắt, xuất biên bản DOCX. Chạy độc lập trên máy, không cần tài khoản.
-- **Phân hệ web** (đang phát triển): phát cuộc họp lên web theo thời gian thực, chia sẻ bằng link + mã PIN, landing page, trang quản trị người dùng, gói cước.
+- **Chrome extension** ([apps/extension](apps/extension/README.md)): bắt âm thanh tab, phụ đề, dịch, tóm tắt, xuất biên bản DOCX. Các tính năng chạy cục bộ không cần tài khoản; chỉ cần đăng nhập khi chia sẻ cuộc họp lên web.
+- **Phân hệ web**: landing page, dashboard, quản lý cuộc họp, nhận dữ liệu realtime và viewer công khai bằng PIN. Luồng đăng nhập/chia sẻ trực tiếp từ extension đang được cập nhật theo [đặc tả V1](docs/v1/spec.md).
 
 ## Cấu trúc
 
@@ -56,7 +56,7 @@ Trang `/` trong `apps/web` giới thiệu các tính năng tiện ích hiện c�
 
 Giao diện dùng minh họa vector cuộc họp tự thiết kế, bảng màu xanh–tím và các khối tính năng có điểm nhấn. Sóng âm minh họa và hiệu ứng mở trang chỉ chạy một lượt ngắn dưới 5 giây, không thu âm hay phát dữ liệu thật; hiệu ứng tự tắt khi bật chế độ giảm chuyển động của hệ điều hành.
 
-Chạy riêng trang web bằng `corepack pnpm --filter @lst/web dev`. Không cần Postgres hoặc Redis cho trang giới thiệu. Dữ liệu mô phỏng không thu âm hay gọi dịch vụ AI; dùng tiện ích thật với dịch vụ AI qua API cần mạng và khóa riêng. Chia sẻ lên web và AI do nền tảng cung cấp vẫn là tính năng sắp ra mắt.
+Chạy riêng trang web bằng `corepack pnpm --filter @lst/web dev`. Không cần Postgres hoặc Redis cho trang giới thiệu. Dữ liệu mô phỏng không thu âm hay gọi dịch vụ AI; dùng tiện ích thật với dịch vụ AI qua API cần mạng và khóa riêng. Trang marketing không thực hiện chia sẻ cuộc họp; luồng tích hợp extension theo đăng nhập Google và nút chia sẻ tường minh được theo dõi trong [lộ trình V1](docs/v1/tasks.md).
 
 Khi triển khai, đặt `NEXT_PUBLIC_APP_URL` thành URL công khai của trang web trong môi trường **trước khi build** để liên kết ảnh Open Graph dùng đúng tên miền. Môi trường phát triển mặc định dùng `http://localhost:3000`.
 
@@ -65,13 +65,13 @@ Kiểm thử giao diện: chạy `corepack pnpm --filter @lst/web test:e2e:insta
 Kiểm thử dashboard đã đăng nhập: đặt `DB_TEST_ADMIN_URL` trỏ tới PostgreSQL trên loopback có tên database bắt đầu bằng `test`, rồi chạy `corepack pnpm --filter @lst/web test:e2e:app`. Bộ kiểm thử tạo database tạm, seed người dùng giả và tự dọn database sau khi hoàn tất. Để quay lại nội dung `/app` trước PR7, đặt `APP_DASHBOARD_V1_ENABLED=false`.
 
 Danh sách `/app/meetings` lọc cuộc họp đang diễn ra hoặc đã kết thúc và phân trang phía server; phạm vi dữ liệu vẫn theo quyền metadata của tài khoản.
-Nội dung cuộc họp đã kết thúc chỉ đọc được trong `history.retention_days` tính từ lúc kết thúc; cuộc họp live vẫn đọc được với mức `0`. Viewer công khai chịu cùng giới hạn của chủ cuộc họp. Chi tiết xem [quyết định retention](docs/v1/decisions.md#thời-hạn-xem-nội-dung-cuộc-họp--đã-chốt-trong-pr-8).
+Nội dung cuộc họp đã kết thúc trong trang riêng của chủ cuộc họp chỉ đọc được trong `history.retention_days`; cuộc họp live vẫn đọc được với mức `0`. Viewer công khai chỉ truy cập khi cuộc họp đang live. Chi tiết xem [quyết định retention](docs/v1/decisions.md#thời-hạn-xem-nội-dung-cuộc-họp--đã-chốt-trong-pr-8).
 Để tắt giao diện và điều hướng cuộc họp, đặt `APP_MEETINGS_V1_ENABLED=false`; dữ liệu và API hiện có không bị xóa.
 
 ## Lộ trình
 
 1. **Nền tảng** (đã xong): monorepo, tách package dùng chung, khung các app, design system, Docker dev, CI, công cụ cho agent.
-2. **MVP chia sẻ live**: đăng nhập, kết nối extension, phát cuộc họp lên web, trang người xem có PIN, dashboard, kiểm tra quyền theo gói.
+2. **Tích hợp chia sẻ live từ extension**: cấu hình URL web khi build, đăng nhập Google trong extension, chỉ publish sau khi bấm **Chia sẻ cuộc họp**, kiểm tra quyền phía server và cấp link + PIN cho viewer chỉ truy cập khi cuộc họp đang live.
 3. Trải nghiệm người xem và lịch sử: dịch theo ngôn ngữ người xem, biên bản trên web, tìm kiếm.
 4. AI hybrid và hạn mức: token Deepgram tạm thời, LLM do server quản lý.
 5. Hoàn thiện, bảo mật, phát hành.

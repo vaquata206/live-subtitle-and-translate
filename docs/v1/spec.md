@@ -17,9 +17,21 @@ Sau khi đăng nhập, người dùng vào `/app`, một khu vực quản trị 
 - User chỉ xem Dashboard và cuộc họp thuộc mình. Admin có permission phù hợp xem tổng hợp toàn hệ thống.
 - Dashboard hiển thị phút STT (tổng giây audio / 60), token LLM (`total_tokens`) và số cuộc họp theo `started_at`, tính cả meeting live. Cho chọn tháng hoặc khoảng thời gian; mặc định tháng hiện tại, dùng múi giờ trong hồ sơ tài khoản.
 - Trang Cuộc họp liệt kê cuộc họp đang diễn ra và đã kết thúc. Chọn một cuộc họp mở trang chi tiết gồm thông tin, phụ đề/bản dịch và biên bản.
-- Extension → realtime → DB → web persistence được hoàn thiện trong V1 để meeting, segment, translation và minutes đã được phép chia sẻ có thể hiển thị trên web. V1 có public viewer; mỗi meeting có mã truy cập riêng. Viewer phải tuân thủ `publish.live`, `share.pin_link` và giới hạn entitlement tương ứng.
+- Extension → realtime → DB → web persistence cho phép meeting, segment, translation và minutes đã được phép chia sẻ hiển thị trên web. Viewer công khai chỉ xem được khi cuộc họp còn live, cần PIN riêng và tuân thủ `publish.live`, `share.pin_link` cùng entitlement tương ứng.
 - Tính năng không được entitlement cấp cho user vẫn hiện trong menu kèm biểu tượng khóa và “Nâng cấp”. Admin bypass giới hạn entitlement phía server; quyền scope/privacy của dữ liệu vẫn áp dụng.
 - Thay đổi quyền, gán role, đọc content own và denied cross-owner content access được audit. Audit chỉ lưu actor/target ID, action, thời gian và metadata an toàn; không lưu transcript, bản dịch, biên bản, email, token hoặc mã truy cập.
+
+## Luồng đăng nhập và chia sẻ từ extension
+
+**Trạng thái:** nghiệp vụ đã chốt; các thay đổi extension tương ứng chưa triển khai. Tham số URL web được nhúng/cấu hình lúc build extension bằng `VITE_WEB_APP_URL`.
+
+- Đăng nhập extension dùng Google OAuth và cùng tài khoản với web. Đăng nhập chỉ cần để chia sẻ; ghi âm, phụ đề, dịch và lưu phiên cục bộ vẫn dùng được khi chưa đăng nhập.
+- Bắt đầu capture không tự động gửi dữ liệu lên web. Chỉ khi người dùng bấm **Chia sẻ cuộc họp** thì extension mới yêu cầu xác thực và bắt đầu publish.
+- Chỉ gửi segment phát sinh sau khi thao tác chia sẻ được server chấp nhận; không gửi ngược transcript đã có trước đó trong phiên.
+- Server phải kiểm tra người dùng đã đăng nhập và có cả entitlement `publish.live` và `share.pin_link`. Extension hiển thị thông báo cụ thể nếu chưa đăng nhập hoặc không đủ quyền; không được publish khi bị từ chối. Phiên cục bộ tiếp tục hoạt động.
+- Khi chia sẻ được chấp nhận, extension hiển thị đường dẫn viewer và PIN riêng 6–12 chữ số cho cuộc họp. Người xem không cần tài khoản nhưng phải nhập PIN hợp lệ.
+- Viewer công khai chỉ đọc nội dung trong thời gian cuộc họp live. Khi phiên kết thúc, viewer từ chối truy cập kể cả khi có đường dẫn và PIN; lịch sử của chủ cuộc họp trên dashboard vẫn theo quyền và retention hiện hành.
+- Quyền phải được kiểm tra phía server tại điểm cấp quyền/tạo chia sẻ và điểm đọc viewer; ẩn hoặc khóa nút ở extension chỉ là UX, không thay thế kiểm soát truy cập.
 
 ## Ngoài phạm vi V1
 
