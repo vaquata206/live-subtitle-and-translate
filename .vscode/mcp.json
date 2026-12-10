@@ -39,6 +39,10 @@
       "env": {
         "DATABASE_URI": "${input:postgres-dev-url}"
       }
+    },
+    "neon": {
+      "type": "http",
+      "url": "https://mcp.neon.tech/mcp?readonly=true&secrets=none"
     }
   }
 }

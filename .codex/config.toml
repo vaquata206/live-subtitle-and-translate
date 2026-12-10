@@ -40,6 +40,10 @@ args = [
 # Never point it at staging or production. Dev data must be synthetic.
 env_vars = ["DATABASE_URI"]
 
+[mcp_servers.neon]
+type = "http"
+url = "https://mcp.neon.tech/mcp?readonly=true&secrets=none"
+
 # --- Subagents (definitions: .codex/agents/*.toml) ---
 # Codex only spawns subagents when explicitly asked. Subagents inherit the parent's
 # approval policy; each agent file sets its own sandbox_mode.

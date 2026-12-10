@@ -32,6 +32,8 @@ Nếu Copilot cloud agent / code review không nhận skill ở `.agents/skills/
 | A3  | vercel-labs/agent-skills → `skills/react-best-practices`  | `dc8367e6f91c022d83361f03c3313fa05e848ee5` | MIT        | Thư mục skill chứa `AGENTS.md` riêng của skill, không phải quy tắc dự án.                                                                                                                                         |
 | A4  | vercel-labs/agent-skills → `skills/composition-patterns`  | `a5343bd997c4cc4d8bf2ca61021bdc74b4d6c9d5` | MIT        | Như A3.                                                                                                                                                                                                           |
 | A5  | shadcn-ui/ui → `skills/shadcn`                            | `4233ed1caded8c38f4bc14b14afe1f93ebcaf966` | MIT        | `allowed-tools` và dòng `` !`…` `` là cú pháp Claude Code, không nới quyền tương đương. `npx shadcn add` kéo mã từ registry bên thứ ba: dùng `--dry-run`/`--diff` trước, chỉ registry tin cậy; ghim CLI (xem D3). |
+| A6  | neondatabase/agent-skills → `skills/neon`                 | `9503c93b0052e4634f88770c856edd12bec8cf48` | Apache-2.0 | Neon backend overview and setup guidance; use with `neon-postgres` for existing database work.                                                                                                                    |
+| A7  | neondatabase/agent-skills → `skills/neon-postgres`        | `9503c93b0052e4634f88770c856edd12bec8cf48` | Apache-2.0 | Database guidance for Neon/Postgres; preserves the existing ORM and migration workflow.                                                                                                                           |
 
 ## C. Copilot custom agents → `.github/agents/` (nguồn: github/awesome-copilot, `agents/`, MIT)
 
@@ -53,16 +55,18 @@ Nội dung giữ nguyên bản gốc. Một số agent khai báo `model:` cố �
 
 Mọi bí mật lấy từ biến môi trường hoặc `promptString`, không có credential trong repo. Sau khi sửa cấu hình Codex, chạy `codex mcp list` / `codex mcp get <tên>`; `cwd` tương đối của Codex giả định chạy `codex` từ thư mục gốc repo.
 
-| id  | server         | cấu hình (đã ghim)                                                                                | tài liệu đối chiếu                                                        |
-| --- | -------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| D1  | `playwright`   | stdio `npx @playwright/mcp@0.0.84`                                                                | https://raw.githubusercontent.com/microsoft/playwright-mcp/main/README.md |
-| D2  | `context7`     | HTTP `https://mcp.context7.com/mcp`, header `CONTEXT7_API_KEY` (tuỳ chọn)                         | https://context7.com/docs/clients/vscode                                  |
-| D3  | `shadcn`       | stdio `npx shadcn@4.23.0 mcp`, cwd `packages/ui`                                                  | https://ui.shadcn.com/docs/mcp                                            |
-| D4  | `postgres-dev` | stdio `docker run -i --rm -e DATABASE_URI crystaldba/postgres-mcp:0.3.0 --access-mode=restricted` | https://raw.githubusercontent.com/crystaldba/postgres-mcp/main/README.md  |
+| id  | server         | cấu hình (đã ghim, trừ ngoại lệ D5)                                                                         | tài liệu đối chiếu                                                        |
+| --- | -------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| D1  | `playwright`   | stdio `npx @playwright/mcp@0.0.84`                                                                          | https://raw.githubusercontent.com/microsoft/playwright-mcp/main/README.md |
+| D2  | `context7`     | HTTP `https://mcp.context7.com/mcp`, header `CONTEXT7_API_KEY` (tuỳ chọn)                                   | https://context7.com/docs/clients/vscode                                  |
+| D3  | `shadcn`       | stdio `npx shadcn@4.23.0 mcp`, cwd `packages/ui`                                                            | https://ui.shadcn.com/docs/mcp                                            |
+| D4  | `postgres-dev` | stdio `docker run -i --rm -e DATABASE_URI crystaldba/postgres-mcp:0.3.0 --access-mode=restricted`           | https://raw.githubusercontent.com/crystaldba/postgres-mcp/main/README.md  |
+| D5  | `neon`         | HTTP `https://mcp.neon.tech/mcp?readonly=true&secrets=none`, OAuth; official hosted endpoint is unversioned | https://neon.com/docs/ai/neon-mcp-server.md                               |
 
 - **D2**: truy vấn gửi tới dịch vụ bên ngoài; không đưa mã nguồn bí mật hay dữ liệu người dùng vào truy vấn.
 - **D3**: phải chạy nơi có `components.json` (`packages/ui`). `add` ghi mã bên thứ ba vào dự án; chỉ dùng registry tin cậy.
 - **D4**: chỉ trỏ tới DB **dev** (`DATABASE_URI` đặt trong shell dùng riêng cho dev, không chung với staging/production). Kết quả truy vấn đi tới nhà cung cấp mô hình nên DB dev chỉ chứa dữ liệu giả/seed. Image bảo trì chậm (cập nhật lần cuối khoảng 11 tháng trước): giữ `restricted` và theo dõi bản mới.
+- **D5**: hosted Neon MCP has no version-pinned endpoint; user explicitly approved this exception. OAuth stores no credential in project files; `readonly=true` disables writes and `secrets=none` hides secret values in results.
 
 ## E. Codex custom agents tự viết → `.codex/agents/` (first-party)
 
