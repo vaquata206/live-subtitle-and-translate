@@ -32,7 +32,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .where(eq(schema.meetingShares.slug, parsedParams.data.slug))
     .limit(1);
 
-  if (!share || !share.enabled || (share.expiresAt && share.expiresAt <= new Date()) || !share.pinHash) {
+  if (
+    !share ||
+    !share.enabled ||
+    (share.expiresAt && share.expiresAt <= new Date()) ||
+    !share.pinHash ||
+    (share.status === 'ended' && !share.allowTranscriptAfter)
+  ) {
     return NextResponse.json({ error: 'not_found' }, { status: 404 });
   }
 
@@ -73,13 +79,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     endedAt: share.endedAt,
     sourceLanguage: share.sourceLanguage,
   };
-  if (share.status === 'ended' && !share.allowTranscriptAfter) {
-    return NextResponse.json(
-      { meeting: metadata, segments: [], translations: [], summary: null },
-      { headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
   const [segments, translations, [summary]] = await Promise.all([
     db
       .select({

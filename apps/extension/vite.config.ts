@@ -5,6 +5,7 @@ const root = resolve(import.meta.dirname, 'src');
 
 export default defineConfig({
   root,
+  envDir: resolve(import.meta.dirname, '../..'),
   publicDir: resolve(import.meta.dirname, 'public'),
   build: {
     outDir: resolve(import.meta.dirname, 'dist'),

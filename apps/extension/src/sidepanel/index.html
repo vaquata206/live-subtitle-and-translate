@@ -15,7 +15,17 @@
       <button id="toggle" class="btn primary" type="button">▶ Bắt đầu</button>
     </header>
 
+    <div class="account-bar">
+      <span id="accountInfo" role="status" aria-live="polite">Đang kiểm tra tài khoản…</span>
+      <button id="accountLogin" class="btn" type="button" hidden>Đăng nhập</button>
+      <button id="accountRetry" class="btn" type="button" hidden>Thử lại</button>
+    </div>
+
     <div id="notice" class="notice" hidden></div>
+    <div class="toolbar">
+      <button id="shareMeeting" class="btn" type="button" disabled>Chia sẻ cuộc họp</button>
+      <p id="shareResult" role="status" aria-live="polite"></p>
+    </div>
 
     <nav class="tabs" role="tablist">
       <button id="tabCaptions" class="tab active" type="button" role="tab" data-tab="captions">Phụ đề</button>

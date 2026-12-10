@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "description": "Live subtitles, speaker labels and translation for Google Meet, Teams, Zoom web or any tab playing audio.",
   "minimum_chrome_version": "116",
-  "permissions": ["tabCapture", "offscreen", "sidePanel", "storage", "unlimitedStorage", "activeTab"],
+  "permissions": ["tabCapture", "offscreen", "sidePanel", "storage", "unlimitedStorage", "activeTab", "identity"],
   "host_permissions": [
     "https://api.deepgram.com/*",
     "wss://api.deepgram.com/*",

@@ -7,7 +7,13 @@ const UI_PREFS_KEY = 'uiPrefs';
 
 export async function loadSettings(): Promise<Settings> {
   const data = await chrome.storage.local.get(SETTINGS_KEY);
-  return { ...DEFAULT_SETTINGS, ...((data[SETTINGS_KEY] as Partial<Settings>) ?? {}) };
+  const stored = { ...((data[SETTINGS_KEY] as Record<string, unknown> | undefined) ?? {}) };
+  if ('realtimeUrl' in stored || 'realtimeAccessToken' in stored) {
+    delete stored.realtimeUrl;
+    delete stored.realtimeAccessToken;
+    await chrome.storage.local.set({ [SETTINGS_KEY]: stored });
+  }
+  return { ...DEFAULT_SETTINGS, ...(stored as Partial<Settings>) };
 }
 
 export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {

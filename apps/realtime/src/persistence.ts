@@ -94,7 +94,7 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           .from(meetings)
           .where(eq(meetings.id, hello.meetingId))
           .limit(1);
-        if (!meeting || meeting.ownerId !== principal.userId) {
+        if (!meeting || meeting.ownerId !== principal.userId || meeting.status !== 'live') {
           throw new Error('Meeting cannot be resumed');
         }
         return { meetingId: meeting.id, ackedSeq: meeting.lastSeq };

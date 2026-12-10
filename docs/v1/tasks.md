@@ -177,6 +177,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 - `VITE_WEB_APP_URL` là tham số build-time, được kiểm tra rõ khi thiếu/sai định dạng và dùng để gọi web/auth endpoint; không nhúng secret vào bundle.
 - Người dùng đăng nhập bằng Google và được gắn đúng tài khoản web; extension dùng token ngắn hạn có scope phù hợp thay vì lưu Google credential.
+- Đăng nhập không phụ thuộc `publish.live` hay `share.pin_link`; sau đăng nhập hiển thị thông tin tài khoản, gói hiện tại và thao tác đăng xuất. Token tài khoản không có quyền publisher.
 - Có trạng thái đăng nhập, đăng xuất, hết hạn phiên và thông báo lỗi; thao tác local không yêu cầu đăng nhập.
 - Luồng OAuth phù hợp với Chrome extension và không dựa vào việc chia sẻ cookie phiên web một cách ngầm định.
 
@@ -195,6 +196,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 **Chấp nhận được khi:**
 
 - Nút chỉ dùng được với phiên đang hoạt động. Chưa đăng nhập thì thông báo yêu cầu đăng nhập; thiếu `publish.live` hoặc `share.pin_link` thì thông báo không đủ quyền.
+- Kiểm tra entitlement và cấp token publisher chỉ khi người dùng bấm nút chia sẻ, không thực hiện khi đăng nhập.
 - Server là nơi quyết định quyền; các nhánh denied không tạo share, không mở publisher và không gửi transcript ra web. Phiên ghi âm cục bộ vẫn tiếp tục.
 - Khi được phép, server tạo/định danh meeting, bật publisher và trả về đường dẫn viewer cùng PIN riêng 6–12 chữ số; extension hiển thị để người dùng sao chép/chia sẻ.
 - Chỉ gửi segment phát sinh sau khi server chấp nhận chia sẻ; không đồng bộ ngược transcript đã có trước đó trong phiên.

@@ -9,12 +9,24 @@ import { MINUTES_TEMPLATES } from '@lst/core/minutes/prompts';
 import { createSummarizer, SUMMARIZER_LABELS } from '@lst/core/summarize';
 import { isChromePromptSupported, prepareChromePrompt } from '@lst/core/summarize/chromePrompt';
 import { normalizeBaseUrl } from '@lst/core/summarize/openaiCompatible';
+import { sendToBackground } from '../lib/messages';
+import {
+  clearExtensionAuth,
+  createExtensionLoginUrl,
+  createOAuthState,
+  ExtensionAuthError,
+  extensionAuthStatus,
+  fetchExtensionAccount,
+  getWebAppOrigin,
+  loadExtensionAuth,
+  parseOAuthCompletion,
+  saveExtensionAuth,
+  type ExtensionAuthSession,
+} from '../lib/extension-auth';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const f = {
-  realtimeUrl: $<HTMLInputElement>('realtimeUrl'),
-  realtimeAccessToken: $<HTMLInputElement>('realtimeAccessToken'),
   sttProvider: $<HTMLSelectElement>('sttProvider'),
   deepgramApiKey: $<HTMLInputElement>('deepgramApiKey'),
   deepgramModel: $<HTMLInputElement>('deepgramModel'),
@@ -75,8 +87,6 @@ fillSelect(
 
 function readForm(): Partial<Settings> {
   return {
-    realtimeUrl: f.realtimeUrl.value.trim(),
-    realtimeAccessToken: f.realtimeAccessToken.value.trim(),
     sttProvider: f.sttProvider.value as Settings['sttProvider'],
     deepgramApiKey: f.deepgramApiKey.value.trim(),
     deepgramModel: f.deepgramModel.value.trim() || 'nova-3',
@@ -98,8 +108,6 @@ function readForm(): Partial<Settings> {
 }
 
 function writeForm(s: Settings) {
-  f.realtimeUrl.value = s.realtimeUrl;
-  f.realtimeAccessToken.value = s.realtimeAccessToken;
   f.sttProvider.value = s.sttProvider;
   f.deepgramApiKey.value = s.deepgramApiKey;
   f.deepgramModel.value = s.deepgramModel;
@@ -143,19 +151,6 @@ for (const el of Object.values(f)) {
   });
 }
 
-$<HTMLButtonElement>('grantRealtimePermission').addEventListener('click', async () => {
-  try {
-    const url = new URL(f.realtimeUrl.value);
-    if (url.protocol !== 'wss:' && url.protocol !== 'ws:')
-      throw new Error('Hãy nhập địa chỉ ws:// hoặc wss:// hợp lệ.');
-    const origin = `${url.protocol === 'wss:' ? 'https:' : 'http:'}//${url.host}/*`;
-    const granted = await chrome.permissions.request({ origins: [origin] });
-    setResult($('realtimePermissionResult'), granted, granted ? 'Đã cho phép.' : 'Chưa được cấp quyền kết nối.');
-  } catch (error) {
-    setResult($('realtimePermissionResult'), false, error instanceof Error ? error.message : 'Địa chỉ không hợp lệ.');
-  }
-});
-
 function setResult(el: HTMLElement, ok: boolean, text: string) {
   el.className = `${el.className.replace(/\b(ok|err)\b/g, '').trim()} ${ok ? 'ok' : 'err'}`;
   el.textContent = text;
@@ -171,6 +166,166 @@ function bindReveal(buttonId: string, input: HTMLInputElement) {
 }
 bindReveal('toggleDgKey', f.deepgramApiKey);
 bindReveal('toggleOaKey', f.openaiApiKey);
+
+let extensionAuth: ExtensionAuthSession | null = null;
+const authStatus = $('extensionAuthStatus');
+const authResult = $('extensionAuthResult');
+const loginButton = $<HTMLButtonElement>('extensionGoogleLogin');
+const logoutButton = $<HTMLButtonElement>('extensionGoogleLogout');
+const authAccount = $('extensionAccount');
+let authExpiryTimer: number | undefined;
+
+function renderAuthStatus() {
+  window.clearTimeout(authExpiryTimer);
+  const status = extensionAuthStatus(extensionAuth);
+  if (status === 'signed_in') {
+    authStatus.textContent = `Đã đăng nhập · phiên hết hạn ${new Date(extensionAuth!.expiresAt).toLocaleString('vi-VN')}.`;
+    authExpiryTimer = window.setTimeout(
+      renderAuthStatus,
+      Math.min(Date.parse(extensionAuth!.expiresAt) - Date.now() + 50, 2_147_483_647),
+    );
+  } else if (status === 'expired') {
+    authStatus.textContent = 'Phiên đăng nhập đã hết hạn. Đăng nhập lại để tiếp tục.';
+  } else {
+    authStatus.textContent = 'Chưa đăng nhập. Các tính năng cục bộ vẫn hoạt động bình thường.';
+  }
+  loginButton.hidden = status === 'signed_in';
+  logoutButton.hidden = status !== 'signed_in';
+  if (status !== 'signed_in') authAccount.textContent = '';
+}
+
+async function refreshAccount() {
+  if (!extensionAuth || extensionAuthStatus(extensionAuth) !== 'signed_in') return;
+  const session = extensionAuth;
+  try {
+    const account = await fetchExtensionAccount(session);
+    if (extensionAuth?.accessToken !== session.accessToken) return;
+    authAccount.textContent = `${account.name ?? 'Tài khoản'} (${account.email}) · Gói: ${account.plan}`;
+  } catch (error) {
+    if (extensionAuth?.accessToken !== session.accessToken) return;
+    authAccount.textContent = '';
+    if (error instanceof ExtensionAuthError && error.code === 'expired') {
+      await clearExtensionAuth();
+      extensionAuth = null;
+      renderAuthStatus();
+    }
+    setResult(authResult, false, error instanceof Error ? error.message : 'Không tải được thông tin tài khoản.');
+  }
+}
+
+loginButton.addEventListener('click', async () => {
+  loginButton.disabled = true;
+  authResult.textContent = 'Đang mở đăng nhập Google…';
+  authResult.className = 'result';
+  try {
+    const webOrigin = getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL);
+    const webUrl = new URL(webOrigin);
+    if (!(await chrome.permissions.request({ origins: [`${webUrl.protocol}//${webUrl.hostname}/*`] }))) {
+      throw new Error('Cần cấp quyền kết nối web để đăng nhập.');
+    }
+    const state = createOAuthState();
+    const redirectUri = chrome.identity.getRedirectURL('extension-auth');
+    const callbackUrl = await chrome.identity.launchWebAuthFlow({
+      url: createExtensionLoginUrl(webOrigin, redirectUri, state),
+      interactive: true,
+    });
+    if (!callbackUrl) throw new Error('Không nhận được kết quả đăng nhập từ Google.');
+    extensionAuth = parseOAuthCompletion(callbackUrl, redirectUri, state);
+    await saveExtensionAuth(extensionAuth);
+    renderAuthStatus();
+    setResult(authResult, true, 'Đã đăng nhập extension thành công.');
+    await refreshAccount();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Đăng nhập thất bại.';
+    const cancelled = /cancel|denied|closed/i.test(message);
+    setResult(authResult, false, cancelled ? 'Bạn đã hủy đăng nhập Google.' : message);
+  } finally {
+    loginButton.disabled = false;
+  }
+});
+
+logoutButton.addEventListener('click', async () => {
+  logoutButton.disabled = true;
+  authResult.textContent = 'Đang đăng xuất…';
+  authResult.className = 'result';
+
+  let revokePermission: Promise<boolean> | null = null;
+  try {
+    const webUrl = new URL(getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL));
+    revokePermission = chrome.permissions.request({ origins: [`${webUrl.protocol}//${webUrl.hostname}/*`] });
+  } catch {
+    revokePermission = Promise.resolve(false);
+  }
+
+  let publisherCloseFailed = false;
+  try {
+    const result = await sendToBackground({ type: 'SIGN_OUT' });
+    if (!result.ok) throw new Error(result.error);
+  } catch {
+    publisherCloseFailed = true;
+  }
+
+  let serverRevoked = !extensionAuth;
+  if (extensionAuth) {
+    try {
+      if (!revokePermission || !(await revokePermission)) throw new Error('Permission not granted');
+      const webOrigin = getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL);
+      const response = await fetch(new URL('/api/auth/extension/signout', webOrigin), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: extensionAuth.accessToken }),
+        credentials: 'omit',
+        cache: 'no-store',
+      });
+      if (!response.ok) throw new Error('Token revocation failed');
+      serverRevoked = true;
+    } catch {
+      serverRevoked = false;
+    }
+  }
+
+  try {
+    await clearExtensionAuth();
+  } catch {
+    setResult(authResult, false, 'Không thể xóa token khỏi thiết bị. Hãy thử đăng xuất lại.');
+    logoutButton.disabled = false;
+    return;
+  }
+  extensionAuth = null;
+  renderAuthStatus();
+
+  if (!serverRevoked || publisherCloseFailed) {
+    const warnings = [];
+    if (!serverRevoked)
+      warnings.push('Máy chủ chưa xác nhận thu hồi; token có thể còn hiệu lực đến khi phiên hết hạn.');
+    if (publisherCloseFailed) warnings.push('Không xác nhận được việc ngắt kết nối realtime đang mở.');
+    setResult(authResult, false, `Đã xóa token trên thiết bị. ${warnings.join(' ')}`);
+  } else {
+    setResult(authResult, true, 'Đã đăng xuất và xóa token trên thiết bị.');
+  }
+  logoutButton.disabled = false;
+});
+
+void loadExtensionAuth()
+  .then((session) => {
+    extensionAuth = session;
+    renderAuthStatus();
+    void refreshAccount();
+  })
+  .catch(() => {
+    setResult(authResult, false, 'Không đọc được trạng thái đăng nhập extension.');
+  });
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.extensionAuth) return;
+  void loadExtensionAuth()
+    .then((session) => {
+      extensionAuth = session;
+      renderAuthStatus();
+      return refreshAccount();
+    })
+    .catch(() => setResult(authResult, false, 'Không đọc được trạng thái đăng nhập extension.'));
+});
 
 $('testStt').addEventListener('click', async () => {
   const out = $('testSttResult');

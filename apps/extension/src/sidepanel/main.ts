@@ -6,6 +6,8 @@ import { exportFileName, formatClock, toSrt, toTxt } from '@lst/core/transcript/
 import { applyFinalSegment, applyTranslation, speakerLabel } from '@lst/core/transcript/session';
 import type { CaptureState, CaptureStatus, Segment, Session, SessionMeta } from '@lst/core/types';
 import { initSummaryTab } from './summary';
+import { getWebAppOrigin } from '../lib/extension-auth';
+import { initAccountPanel } from './account';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -29,6 +31,11 @@ const els = {
   interim: $<HTMLDivElement>('interim'),
   jump: $<HTMLButtonElement>('jump'),
   footer: $<HTMLElement>('footer'),
+  shareMeeting: $<HTMLButtonElement>('shareMeeting'),
+  shareResult: $<HTMLElement>('shareResult'),
+  accountInfo: $<HTMLElement>('accountInfo'),
+  accountLogin: $<HTMLButtonElement>('accountLogin'),
+  accountRetry: $<HTMLButtonElement>('accountRetry'),
 };
 
 const STATUS_TEXT: Record<CaptureStatus, string> = {
@@ -50,6 +57,7 @@ let loadingSession = false;
 let bufferedEvents: BroadcastEvent[] = [];
 let prefs: UiPrefs;
 let settings: Settings;
+const accountPanel = initAccountPanel(els);
 
 const summaryTab = initSummaryTab({
   getSession: () => session,
@@ -78,6 +86,8 @@ function renderStatus() {
   els.toggle.textContent = isActive() ? '■ Dừng' : '▶ Bắt đầu';
   els.toggle.classList.toggle('stop', isActive());
   els.toggle.disabled = captureState.status === 'starting';
+  els.shareMeeting.disabled = !isActive() || !captureState.sessionId;
+  if (!isActive()) els.shareResult.textContent = '';
   if (captureState.status === 'error' && captureState.message) showNotice(captureState.message);
   else if (captureState.status === 'reconnecting' && captureState.message) showNotice(captureState.message, 'info');
   else if (captureState.status === 'stopped' && captureState.message) showNotice(captureState.message, 'info');
@@ -420,12 +430,54 @@ chrome.runtime.onMessage.addListener((msg: BroadcastEvent & { target?: string })
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.extensionAuth) {
+    void accountPanel.refresh();
+  }
   if (area === 'local' && changes.settings) {
     void loadSettings().then((s) => {
       settings = s;
       renderFooter();
       summaryTab.render();
     });
+  }
+});
+
+els.shareMeeting.addEventListener('click', async () => {
+  if (!captureState.sessionId || !isActive()) return;
+  const shareAuth = accountPanel.getAuth();
+  if (!shareAuth || Date.parse(shareAuth.expiresAt) <= Date.now()) {
+    els.shareResult.textContent = 'Hãy đăng nhập trong Cài đặt trước khi chia sẻ.';
+    return;
+  }
+  if (!shareAuth.realtimeUrl) {
+    els.shareResult.textContent = 'Máy chủ chưa cấu hình kết nối realtime.';
+    return;
+  }
+  let permission: Promise<boolean>;
+  try {
+    const web = new URL(getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL));
+    const realtime = new URL(shareAuth.realtimeUrl);
+    const scheme = realtime.protocol === 'wss:' ? 'https:' : 'http:';
+    permission = chrome.permissions.request({
+      origins: Array.from(new Set([`${web.protocol}//${web.hostname}/*`, `${scheme}//${realtime.hostname}/*`])),
+    });
+  } catch {
+    els.shareResult.textContent = 'Cấu hình kết nối không hợp lệ.';
+    return;
+  }
+  els.shareMeeting.disabled = true;
+  els.shareResult.textContent = 'Đang tạo chia sẻ…';
+  try {
+    if (!(await permission)) {
+      els.shareResult.textContent = 'Cần cấp quyền kết nối máy chủ để chia sẻ.';
+      return;
+    }
+    const result = await sendToBackground({ type: 'SHARE_MEETING', sessionId: captureState.sessionId });
+    els.shareResult.textContent = result.ok ? `Đường dẫn: ${result.url} · PIN: ${result.pin}` : result.error;
+  } catch {
+    els.shareResult.textContent = 'Không thể tạo chia sẻ. Hãy thử lại.';
+  } finally {
+    els.shareMeeting.disabled = !isActive() || !captureState.sessionId;
   }
 });
 

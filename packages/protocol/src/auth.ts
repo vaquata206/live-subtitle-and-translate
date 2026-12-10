@@ -12,6 +12,75 @@ export const GoogleOAuthCallbackSchema = z
   })
   .refine(({ code, error }) => Boolean(code) !== Boolean(error));
 
+const OAuthStateSchema = z
+  .string()
+  .min(32)
+  .max(128)
+  .regex(/^[A-Za-z0-9_-]+$/);
+
+export const GoogleExtensionLoginQuerySchema = z
+  .object({
+    state: OAuthStateSchema,
+    redirect_uri: z.url().max(512),
+  })
+  .strict();
+
+export const ExtensionOAuthCompletionSchema = z
+  .discriminatedUnion('status', [
+    z
+      .object({
+        status: z.literal('success'),
+        access_token: z.string().min(32).max(256),
+        expires_at: z.iso.datetime(),
+        realtime_url: z.url().max(2048).optional(),
+        state: OAuthStateSchema,
+      })
+      .strict(),
+    z
+      .object({
+        status: z.literal('error'),
+        error: z.enum(['cancelled', 'failed', 'not_configured', 'forbidden', 'account_link_required']),
+        state: OAuthStateSchema,
+      })
+      .strict(),
+  ])
+  .refine((value) => value.status !== 'success' || !value.realtime_url || /^wss?:\/\//.test(value.realtime_url));
+
+export const ExtensionTokenRevokeSchema = z
+  .object({
+    token: z.string().min(32).max(256),
+  })
+  .strict();
+
+export const ExtensionAccountSchema = z
+  .object({
+    name: z.string().nullable(),
+    email: z.email(),
+    plan: z.string().min(1),
+  })
+  .strict();
+
+export const ExtensionShareRequestSchema = z
+  .object({
+    clientMeetingId: z.string().min(1).max(128),
+    title: z.string().min(1).max(500),
+    sourceLanguage: z.string().min(1).max(35),
+    startedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
+    pin: z.string().regex(/^\d{6,12}$/),
+  })
+  .strict();
+
+export const ExtensionShareResponseSchema = z
+  .object({
+    meetingId: z.uuid(),
+    slug: z.string().min(16).max(64),
+    token: z.string().min(32).max(256),
+    expiresAt: z.iso.datetime(),
+  })
+  .strict();
+
+export const ExtensionShareStopSchema = z.object({ clientMeetingId: z.string().min(1).max(128) }).strict();
+
 export const GoogleTokenResponseSchema = z.object({
   access_token: z.string().min(1).max(8192),
   token_type: z.string().regex(/^bearer$/i),

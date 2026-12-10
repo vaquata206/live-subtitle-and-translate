@@ -31,11 +31,14 @@ pnpm install
 pnpm --filter @lst/extension build
 ```
 
+Đặt `VITE_WEB_APP_URL` trong môi trường build (ví dụ `http://localhost:3000` khi phát triển); nếu thiếu hoặc không hợp lệ, mục đăng nhập sẽ báo lỗi cấu hình. Giá trị này chỉ là URL công khai của web app, không phải secret. Trong môi trường web app, cấu hình `AUTH_GOOGLE_EXTENSION_ID` theo ID extension hiển thị tại `chrome://extensions`. Thêm callback server-side `<NEXT_PUBLIC_APP_URL>/api/auth/extension/google/callback` vào **Authorized redirect URIs** của OAuth client trong Google Cloud, giữ cả callback đăng nhập web hiện có. Với `NEXT_PUBLIC_APP_URL=http://localhost:3000`, URI chính xác là `http://localhost:3000/api/auth/extension/google/callback`; production dùng HTTPS. `AUTH_GOOGLE_EXTENSION_ID` được dùng để allowlist callback extension. Ví dụ biến public cho build và server: `VITE_WEB_APP_URL=http://localhost:3000`, `AUTH_GOOGLE_EXTENSION_ID=<extension-id>`.
+
 1. Mở `chrome://extensions`, bật **Developer mode**.
 2. Bấm **Load unpacked** và chọn thư mục `apps/extension/dist`.
 3. Mở **Cài đặt** của extension (chuột phải icon → Options, hoặc nút ⚙ trong panel):
    - Nhập **Deepgram API key** (tạo miễn phí tại <https://console.deepgram.com/>), rồi bấm _Kiểm tra kết nối_.
    - Chọn ngôn ngữ nói, ngôn ngữ đích (mặc định: Tự động → Tiếng Việt) và dịch vụ dịch.
+   - Đăng nhập Google bằng tài khoản web nếu cần dùng tính năng tài khoản. Đăng nhập không phụ thuộc gói hay quyền chia sẻ; cài đặt và Side Panel hiển thị tài khoản và gói đang dùng. Token phiên riêng của extension lưu cục bộ, có hạn 30 ngày kể từ khi đăng nhập và không tự gia hạn; đăng xuất xóa token và yêu cầu máy chủ thu hồi. Token đã cấp trước thay đổi vẫn giữ hạn cũ.
 
 ## Sử dụng
 
@@ -53,12 +56,13 @@ Phím tắt: **Alt+Shift+S** bật/tắt phụ đề trên tab hiện tại. Có
 Luồng nghiệp vụ mục tiêu (các task triển khai ở [docs/v1/tasks.md](../../docs/v1/tasks.md)):
 
 1. URL web của dự án được cấu hình khi build extension bằng tham số `VITE_WEB_APP_URL`; người dùng không phải tự nhập URL realtime hoặc token.
-2. Người dùng đăng nhập Google trong extension bằng tài khoản web. Đăng nhập không bắt buộc để ghi âm, tạo phụ đề, dịch hoặc lưu phiên cục bộ.
+2. Người dùng đăng nhập Google trong extension bằng tài khoản web. Luồng dùng OAuth PKCE với callback extension, không dựa vào cookie đăng nhập web; Google credential chỉ được xử lý ở server. Đăng nhập không bắt buộc để ghi âm, tạo phụ đề, dịch hoặc lưu phiên cục bộ.
 3. Khi đang có phiên, người dùng bấm **Chia sẻ cuộc họp**. Extension yêu cầu đăng nhập và server kiểm tra entitlement `publish.live` cùng `share.pin_link`. Nếu chưa đăng nhập hoặc thiếu quyền, extension báo rõ lý do và không bắt đầu đồng bộ; phiên cục bộ vẫn tiếp tục.
 4. Khi được phép, extension bắt đầu gửi cuộc họp lên web và cung cấp đường dẫn viewer cùng PIN riêng 6–12 chữ số cho cuộc họp.
-5. Người xem không cần tài khoản, nhưng phải nhập PIN để xem cuộc họp realtime. Viewer chỉ truy cập được khi cuộc họp đang diễn ra; sau khi dừng, link/PIN không cấp quyền xem nội dung.
+5. Người xem không cần tài khoản, nhưng phải nhập PIN để xem nội dung đã chia sẻ. Viewer hiện tải dữ liệu một lần; cần tải lại trang để xem nội dung mới. Khi máy chủ nhận được yêu cầu kết thúc, link/PIN không còn cấp quyền xem nội dung.
 
-Đây là nghiệp vụ đích, chưa phải mô tả hành vi hiện tại của extension. Hiện tại cài đặt extension vẫn có các trường nhập thủ công cho địa chỉ realtime và token đồng bộ; các task trong lộ trình thay luồng đó bằng đăng nhập và chia sẻ chủ động.
+Đăng nhập không tự gửi cuộc họp lên web. Chỉ khi bấm **Chia sẻ cuộc họp**, server kiểm tra quyền rồi cấp token publisher riêng; các đoạn cũ trước khi chia sẻ không được gửi.
+Nếu mất kết nối khi dừng hoặc đăng xuất và máy chủ không xác nhận được việc kết thúc, extension sẽ cảnh báo; cần khôi phục kết nối và kiểm tra trạng thái cuộc họp trên web.
 
 ### Tóm tắt & xuất biên bản
 

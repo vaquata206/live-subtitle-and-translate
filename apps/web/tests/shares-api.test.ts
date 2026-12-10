@@ -134,6 +134,32 @@ describe('meeting shares API', () => {
     expect(response.status).toBe(403);
   });
 
+  it('does not expose metadata for a live-only share after the meeting ends', async () => {
+    mocks.rows = [
+      [
+        {
+          meetingId: 'meeting-1',
+          title: 'Synthetic title',
+          status: 'ended',
+          enabled: true,
+          expiresAt: null,
+          pinHash: 'synthetic-hash',
+          allowTranscriptAfter: false,
+        },
+      ],
+    ];
+    const response = await getPublicContent(
+      new NextRequest('http://localhost/api/public/meetings/abcdefghijklmnop/content', {
+        method: 'POST',
+        body: JSON.stringify({ pin: '123456' }),
+        headers: { 'content-type': 'application/json' },
+      }),
+      { params: Promise.resolve({ slug: 'abcdefghijklmnop' }) },
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'not_found' });
+  });
+
   it('uses the PIN of each meeting and enforces the owner retention', async () => {
     mocks.entitlements = resolveEntitlements({
       code: 'user',

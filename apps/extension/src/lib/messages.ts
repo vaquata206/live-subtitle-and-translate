@@ -9,6 +9,8 @@ export type BackgroundRequest =
   | { type: 'LIST_SESSIONS' }
   | { type: 'GET_SESSION'; sessionId: string }
   | { type: 'DELETE_SESSION'; sessionId: string }
+  | { type: 'SIGN_OUT' }
+  | { type: 'SHARE_MEETING'; sessionId: string }
   | { type: 'RENAME_SPEAKER'; sessionId: string; speaker: number; name: string }
   | { type: 'UPDATE_SUMMARY'; sessionId: string; patch: Partial<SummaryState> };
 
@@ -19,6 +21,8 @@ export interface BackgroundResponses {
   LIST_SESSIONS: { sessions: SessionMeta[] };
   GET_SESSION: { session: Session | null };
   DELETE_SESSION: { ok: true };
+  SIGN_OUT: { ok: true } | { ok: false; error: string };
+  SHARE_MEETING: { ok: true; url: string; pin: string } | { ok: false; error: string };
   RENAME_SPEAKER: { session: Session | null };
   UPDATE_SUMMARY: { session: Session | null };
 }
@@ -55,6 +59,8 @@ const BACKGROUND_TYPES = new Set<string>([
   'LIST_SESSIONS',
   'GET_SESSION',
   'DELETE_SESSION',
+  'SIGN_OUT',
+  'SHARE_MEETING',
   'RENAME_SPEAKER',
   'UPDATE_SUMMARY',
 ]);

@@ -8,15 +8,18 @@ import {
   type OffscreenRequest,
 } from '../lib/messages';
 import { loadSettings } from '../lib/settings';
+import { getWebAppOrigin, loadExtensionAuth, extensionAuthStatus } from '../lib/extension-auth';
+import { ExtensionShareResponseSchema } from '@lst/protocol/auth';
 import { newId } from '@lst/core/id';
 import { applyFinalSegment, applyTranslation, createSession, renameSpeaker } from '@lst/core/transcript/session';
 import type { CaptureState, CaptureStatus } from '@lst/core/types';
 import { sessionStore } from './store';
-import { closePublisher, connectPublisher, hasPublisher, publishEvent } from './publisher';
+import { closeActivePublisher, closePublisher, connectPublisher, hasPublisher, publishEvent } from './publisher';
 
 const STATE_KEY = 'captureState';
 const OFFSCREEN_PATH = 'offscreen/index.html';
 const ACTIVE: CaptureStatus[] = ['starting', 'connecting', 'listening', 'reconnecting'];
+const sharedSegments = new Set<string>();
 
 // Opening the panel automatically on action click does NOT grant activeTab (and suppresses
 // action.onClicked), which tabCapture requires. We open the panel ourselves in onClicked instead.
@@ -49,10 +52,7 @@ async function publishWithReconnect(
   session: NonNullable<Awaited<ReturnType<typeof sessionStore.get>>>,
   event: Parameters<typeof publishEvent>[1],
 ) {
-  if (!hasPublisher(session.id) && session.remoteMeetingId) {
-    await connectPublisher(session, await loadSettings()).catch(() => undefined);
-  }
-  if (hasPublisher(session.id)) await publishEvent(session.id, event).catch(() => undefined);
+  if (!sharing && hasPublisher(session.id)) await publishEvent(session.id, event).catch(() => undefined);
   if (session.endedAt && hasPublisher(session.id)) await closePublisher(session.id);
 }
 
@@ -152,7 +152,6 @@ async function startCapture(tabId: number): Promise<BackgroundResponses['START_C
   });
   await sessionStore.create(session);
   await setState({ sessionId: session.id });
-  void connectPublisher(session, settings).catch(() => undefined);
 
   try {
     await ensureOffscreen();
@@ -179,15 +178,124 @@ async function startCapture(tabId: number): Promise<BackgroundResponses['START_C
   return { ok: true, sessionId: session.id };
 }
 
-async function finishSession(sessionId: string | undefined) {
+async function endRemoteShare(sessionId: string): Promise<void> {
+  const key = `share:${sessionId}`;
+  const saved = (await chrome.storage.session.get(key))[key] as { attempted?: boolean } | undefined;
+  if (!saved?.attempted) return;
+  if (hasPublisher(sessionId)) {
+    try {
+      await publishEvent(sessionId, { type: 'meeting.end', endedAt: Date.now() });
+      await closePublisher(sessionId);
+      await chrome.storage.session.remove(key);
+      return;
+    } catch {
+      await closePublisher(sessionId);
+    }
+  }
+  const auth = await loadExtensionAuth();
+  if (!auth) throw new Error('Phiên đăng nhập không còn hiệu lực để kết thúc chia sẻ.');
+  const response = await fetch(
+    new URL('/api/extension/share/stop', getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL)),
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auth.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientMeetingId: sessionId }),
+      credentials: 'omit',
+      cache: 'no-store',
+    },
+  );
+  if (!response.ok) throw new Error('Không thể xác nhận kết thúc chia sẻ trên máy chủ.');
+  await chrome.storage.session.remove(key);
+}
+
+async function finishSession(sessionId: string | undefined): Promise<string | undefined> {
   if (!sessionId) return;
+  if (sharing) await sharing;
   const before = await sessionStore.get(sessionId);
   const endedAt = before?.endedAt ?? Date.now();
-  const session = await sessionStore.update(sessionId, (s) => (s.endedAt ? s : { ...s, endedAt }));
-  if (session?.remoteMeetingId && !before?.endedAt) {
-    await publishWithReconnect(session, { type: 'meeting.end', endedAt });
+  await sessionStore.update(sessionId, (s) => (s.endedAt ? s : { ...s, endedAt }));
+  sharedSegments.clear();
+  try {
+    await endRemoteShare(sessionId);
+  } catch {
+    return 'Đã dừng ghi cục bộ nhưng không thể xác nhận kết thúc chia sẻ trên máy chủ.';
+  } finally {
+    await closePublisher(sessionId);
   }
-  await closePublisher(sessionId);
+}
+
+let sharing: Promise<BackgroundResponses['SHARE_MEETING']> | undefined;
+let signingOut = false;
+
+async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHARE_MEETING']> {
+  const state = await getState();
+  if (!isActive(state) || state.sessionId !== sessionId) return { ok: false, error: 'Chỉ chia sẻ phiên đang ghi.' };
+  const auth = await loadExtensionAuth();
+  if (!auth || extensionAuthStatus(auth) !== 'signed_in') {
+    return { ok: false, error: 'Hãy đăng nhập trong Cài đặt trước khi chia sẻ.' };
+  }
+  if (!auth.realtimeUrl) return { ok: false, error: 'Máy chủ chưa cấu hình kết nối realtime.' };
+  const session = await sessionStore.get(sessionId);
+  if (!session) return { ok: false, error: 'Không tìm thấy phiên đang ghi.' };
+  const key = `share:${sessionId}`;
+  const saved = (await chrome.storage.session.get(key))[key] as { pin: string; slug?: string } | undefined;
+  if (hasPublisher(sessionId) && saved?.slug) {
+    return {
+      ok: true,
+      url: new URL(`/m/${saved.slug}`, getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL)).toString(),
+      pin: saved.pin,
+    };
+  }
+  const pin = saved?.pin ?? String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
+  await chrome.storage.session.set({ [key]: { pin, attempted: true } });
+  let response: Response;
+  try {
+    response = await fetch(new URL('/api/extension/share', getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL)), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${auth.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientMeetingId: session.id,
+        title: session.title,
+        sourceLanguage: session.sourceLanguage,
+        startedAt: session.startedAt,
+        pin,
+      }),
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+  } catch {
+    return { ok: false, error: 'Không kết nối được máy chủ chia sẻ. Hãy thử lại.' };
+  }
+  if (response.status === 401) return { ok: false, error: 'Phiên đăng nhập hết hạn. Hãy đăng nhập lại.' };
+  if (response.status === 403) return { ok: false, error: 'Gói hiện tại không có quyền chia sẻ cuộc họp.' };
+  if (!response.ok) return { ok: false, error: 'Không thể tạo chia sẻ. Hãy thử lại.' };
+  const parsed = ExtensionShareResponseSchema.safeParse(await response.json());
+  if (!parsed.success) return { ok: false, error: 'Máy chủ trả kết quả chia sẻ không hợp lệ.' };
+  await chrome.storage.session.set({ [key]: { pin, slug: parsed.data.slug, attempted: true } });
+  try {
+    await connectPublisher(session, parsed.data.meetingId, parsed.data.token, auth.realtimeUrl);
+  } catch {
+    return { ok: false, error: 'Không kết nối được realtime. Hãy thử chia sẻ lại.' };
+  }
+  const latest = await getState();
+  const currentAuth = await loadExtensionAuth();
+  if (
+    stopping ||
+    signingOut ||
+    !isActive(latest) ||
+    latest.sessionId !== sessionId ||
+    currentAuth?.accessToken !== auth.accessToken
+  ) {
+    await publishEvent(sessionId, { type: 'meeting.end', endedAt: Date.now() });
+    await closePublisher(sessionId);
+    return { ok: false, error: 'Phiên đã dừng trong khi tạo chia sẻ.' };
+  }
+  sharedSegments.clear();
+  return {
+    ok: true,
+    url: new URL(`/m/${parsed.data.slug}`, getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL)).toString(),
+    pin,
+  };
 }
 
 let stopping: Promise<void> | null = null;
@@ -198,8 +306,8 @@ async function stopCapture(finalStatus: CaptureStatus = 'stopped', message?: str
       await sendToOffscreenOnce({ target: 'offscreen', type: 'OFFSCREEN_STOP' });
       await closeOffscreen();
     }
-    await finishSession(state.sessionId);
-    await setState({ status: finalStatus, message, sessionId: state.sessionId, tabId: undefined });
+    const warning = await finishSession(state.sessionId);
+    await setState({ status: finalStatus, message: warning ?? message, sessionId: state.sessionId, tabId: undefined });
   })().finally(() => {
     stopping = null;
   });
@@ -239,18 +347,29 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
     case 'DELETE_SESSION':
       await sessionStore.delete(msg.sessionId);
       return { ok: true };
+    case 'SIGN_OUT':
+      signingOut = true;
+      if (sharing) await sharing;
+      sharedSegments.clear();
+      {
+        const state = await getState();
+        try {
+          if (state.sessionId) await endRemoteShare(state.sessionId);
+        } finally {
+          await closeActivePublisher();
+        }
+      }
+      return { ok: true };
+    case 'SHARE_MEETING':
+      if (!sharing) signingOut = false;
+      sharing ??= shareMeeting(msg.sessionId).finally(() => {
+        sharing = undefined;
+      });
+      return sharing;
     case 'RENAME_SPEAKER': {
       const session = await sessionStore.update(msg.sessionId, (s) => renameSpeaker(s, msg.speaker, msg.name));
       if (session) {
         broadcast({ type: 'SESSION_UPDATED', session });
-        if (session.remoteMeetingId && !hasPublisher(session.id)) {
-          void connectPublisher(session, await loadSettings())
-            .then(() => {
-              if (session.endedAt) return closePublisher(session.id);
-            })
-            .catch(() => undefined);
-          return { session };
-        }
         const name = session.speakerNames[msg.speaker];
         if (name) void publishWithReconnect(session, { type: 'speaker.rename', speaker: msg.speaker, name });
       }
@@ -263,25 +382,6 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
       }));
       if (session) {
         broadcast({ type: 'SESSION_UPDATED', session });
-        if (session.remoteMeetingId && !hasPublisher(session.id)) {
-          void connectPublisher(session, await loadSettings()).catch(() => undefined);
-          return { session };
-        }
-        if (session.summary?.live) {
-          void publishWithReconnect(session, {
-            type: 'summary.live',
-            text: session.summary.live.text,
-            upToSegment: session.summary.live.upToSegment,
-            lang: session.summary.live.language,
-          });
-        }
-        if (session.summary?.minutes && session.summary.minutesMeta) {
-          void publishWithReconnect(session, {
-            type: 'minutes.update',
-            minutes: session.summary.minutes,
-            meta: session.summary.minutesMeta,
-          });
-        }
       }
       return { session };
     }
@@ -300,11 +400,13 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
       }
       return;
     }
-    case 'SEGMENT_FINAL':
+    case 'SEGMENT_FINAL': {
+      const eligible = !sharing && hasPublisher(ev.sessionId);
       await sessionStore
         .update(ev.sessionId, (s) => applyFinalSegment(s, ev.segment))
         .then((session) => {
-          if (session)
+          if (session && eligible && hasPublisher(session.id)) {
+            sharedSegments.add(ev.segment.id);
             void publishWithReconnect(session, {
               type: 'segment.final',
               segment: {
@@ -316,13 +418,15 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
                 ...(ev.segment.language ? { lang: ev.segment.language } : {}),
               },
             });
+          }
         });
       return;
+    }
     case 'SEGMENT_TRANSLATED':
       await sessionStore
         .update(ev.sessionId, (s) => applyTranslation(s, ev.id, ev.translation, ev.error))
         .then((session) => {
-          if (session && ev.translation)
+          if (session && ev.translation && sharedSegments.has(ev.id))
             void publishWithReconnect(session, {
               type: 'segment.translation',
               id: ev.id,

@@ -37,7 +37,9 @@ Phương án DB làm catalog có thẩm quyền không được chọn vì tăng
 
 ## Đăng nhập và chia sẻ từ extension — đã chốt nghiệp vụ
 
+- Tài khoản Google mới được gán subscription Free khi tạo user, trong cùng giao dịch; nếu Free chưa được cấu hình hoặc đã lưu trữ thì không tạo tài khoản. Với user hiện có, chỉ backfill Free nếu chưa từng có subscription; giữ nguyên cả subscription đang hoạt động lẫn lịch sử cũ.
 - Đăng nhập extension dùng Google OAuth với cùng tài khoản web; đăng nhập không bắt buộc cho các tính năng cục bộ.
+- Đăng nhập độc lập với quyền chia sẻ; extension hiển thị thông tin người dùng, gói đang sử dụng và đăng xuất. Token tài khoản không cấp quyền publisher.
 - URL web của dự án được cấu hình lúc build extension bằng `VITE_WEB_APP_URL`; người dùng không nhập thủ công địa chỉ realtime hoặc token.
 - Chỉ publish khi người dùng bấm **Chia sẻ cuộc họp**. Server kiểm tra `publish.live` và `share.pin_link`; từ chối không làm dừng phiên cục bộ.
 - Khi chia sẻ được chấp nhận, extension hiển thị link viewer và PIN riêng 6–12 chữ số. Viewer không cần đăng nhập, nhưng PIN là bắt buộc.

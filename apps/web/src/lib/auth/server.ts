@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 import { and, createDb, eq, gt, isNull, schema, type Database } from '@lst/db';
 import { createGoogleUserValues } from './google-registration';
 
-const { accounts, roles, users, webSessions } = schema;
+const { accounts, plans, roles, subscriptions, users, webSessions } = schema;
 export const SESSION_COOKIE = 'lst_web_session';
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
 
@@ -105,8 +105,16 @@ export async function findOrCreateGoogleUser(profile: {
         .onConflictDoNothing({ target: users.email })
         .returning({ id: users.id });
 
-      if (inserted) userId = inserted.id;
-      else {
+      if (inserted) {
+        userId = inserted.id;
+        const [free] = await tx
+          .select({ id: plans.id })
+          .from(plans)
+          .where(and(eq(plans.code, 'free'), isNull(plans.archivedAt)))
+          .limit(1);
+        if (!free) throw new Error('Free plan is not available.');
+        await tx.insert(subscriptions).values({ userId, planId: free.id, status: 'active', source: 'default' });
+      } else {
         const [concurrentUser] = await tx
           .select({ id: users.id })
           .from(users)
