@@ -28,10 +28,13 @@ Yêu cầu: Node.js 22+, Chrome 116+. Chạy các lệnh từ thư mục gốc c
 
 ```powershell
 pnpm install
+$env:VITE_WEB_APP_URL = "http://localhost:3000"
 pnpm --filter @lst/extension build
 ```
 
-Đặt `VITE_WEB_APP_URL` trong môi trường build (ví dụ `http://localhost:3000` khi phát triển); nếu thiếu hoặc không hợp lệ, mục đăng nhập sẽ báo lỗi cấu hình. Giá trị này chỉ là URL công khai của web app, không phải secret. Trong môi trường web app, cấu hình `AUTH_GOOGLE_EXTENSION_ID` theo ID extension hiển thị tại `chrome://extensions`. Thêm callback server-side `<NEXT_PUBLIC_APP_URL>/api/auth/extension/google/callback` vào **Authorized redirect URIs** của OAuth client trong Google Cloud, giữ cả callback đăng nhập web hiện có. Với `NEXT_PUBLIC_APP_URL=http://localhost:3000`, URI chính xác là `http://localhost:3000/api/auth/extension/google/callback`; production dùng HTTPS. `AUTH_GOOGLE_EXTENSION_ID` được dùng để allowlist callback extension. Ví dụ biến public cho build và server: `VITE_WEB_APP_URL=http://localhost:3000`, `AUTH_GOOGLE_EXTENSION_ID=<extension-id>`.
+`VITE_WEB_APP_URL` phải là origin public của web app (ví dụ `http://localhost:3000` khi phát triển); biến này được nhúng vào extension lúc build, không phải secret. `.env.example` có sẵn giá trị localhost cho môi trường phát triển; với production, đặt biến thành origin HTTPS thật trước khi build. Nếu build khi thiếu biến, extension sẽ báo lỗi cấu hình khi đăng nhập. Sau khi đổi biến, build lại extension rồi bấm **Reload** tại `chrome://extensions`.
+
+Trong môi trường web app, cấu hình `AUTH_GOOGLE_EXTENSION_ID` theo ID extension hiển thị tại `chrome://extensions`. Thêm callback server-side `<NEXT_PUBLIC_APP_URL>/api/auth/extension/google/callback` vào **Authorized redirect URIs** của OAuth client trong Google Cloud, giữ cả callback đăng nhập web hiện có. Với `NEXT_PUBLIC_APP_URL=http://localhost:3000`, URI chính xác là `http://localhost:3000/api/auth/extension/google/callback`; production dùng HTTPS. `AUTH_GOOGLE_EXTENSION_ID` được dùng để allowlist callback extension. Ví dụ biến public cho build và server: `VITE_WEB_APP_URL=http://localhost:3000`, `AUTH_GOOGLE_EXTENSION_ID=<extension-id>`.
 
 1. Mở `chrome://extensions`, bật **Developer mode**.
 2. Bấm **Load unpacked** và chọn thư mục `apps/extension/dist`.
@@ -57,8 +60,8 @@ Luồng nghiệp vụ mục tiêu (các task triển khai ở [docs/v1/tasks.md]
 
 1. URL web của dự án được cấu hình khi build extension bằng tham số `VITE_WEB_APP_URL`; người dùng không phải tự nhập URL realtime hoặc token.
 2. Người dùng đăng nhập Google trong extension bằng tài khoản web. Luồng dùng OAuth PKCE với callback extension, không dựa vào cookie đăng nhập web; Google credential chỉ được xử lý ở server. Đăng nhập không bắt buộc để ghi âm, tạo phụ đề, dịch hoặc lưu phiên cục bộ.
-3. Khi đang có phiên, người dùng bấm **Chia sẻ cuộc họp**. Extension yêu cầu đăng nhập và server kiểm tra entitlement `publish.live` cùng `share.pin_link`. Nếu chưa đăng nhập hoặc thiếu quyền, extension báo rõ lý do và không bắt đầu đồng bộ; phiên cục bộ vẫn tiếp tục.
-4. Khi được phép, extension bắt đầu gửi cuộc họp lên web và cung cấp đường dẫn viewer cùng PIN riêng 6–12 chữ số cho cuộc họp.
+3. Khi đang có phiên, người dùng mở tab **Chia sẻ** trong Side Panel và bấm **Chia sẻ cuộc họp**. Extension yêu cầu đăng nhập và server kiểm tra entitlement `publish.live` cùng `share.pin_link`. Nếu chưa đăng nhập hoặc thiếu quyền, extension báo rõ lý do và không bắt đầu đồng bộ; phiên cục bộ vẫn tiếp tục.
+4. Khi được phép, extension bắt đầu gửi cuộc họp lên web và hiển thị mã QR, đường dẫn viewer cùng PIN riêng 6–12 chữ số cho cuộc họp.
 5. Người xem không cần tài khoản, nhưng phải nhập PIN để xem nội dung đã chia sẻ. Viewer hiện tải dữ liệu một lần; cần tải lại trang để xem nội dung mới. Khi máy chủ nhận được yêu cầu kết thúc, link/PIN không còn cấp quyền xem nội dung.
 
 Đăng nhập không tự gửi cuộc họp lên web. Chỉ khi bấm **Chia sẻ cuộc họp**, server kiểm tra quyền rồi cấp token publisher riêng; các đoạn cũ trước khi chia sẻ không được gửi.

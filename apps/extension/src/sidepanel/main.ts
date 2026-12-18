@@ -8,6 +8,7 @@ import type { CaptureState, CaptureStatus, Segment, Session, SessionMeta } from 
 import { initSummaryTab } from './summary';
 import { getWebAppOrigin } from '../lib/extension-auth';
 import { initAccountPanel } from './account';
+import QRCode from 'qrcode';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -33,6 +34,10 @@ const els = {
   footer: $<HTMLElement>('footer'),
   shareMeeting: $<HTMLButtonElement>('shareMeeting'),
   shareResult: $<HTMLElement>('shareResult'),
+  shareOutput: $<HTMLDivElement>('shareOutput'),
+  shareQr: $<HTMLCanvasElement>('shareQr'),
+  shareUrl: $<HTMLInputElement>('shareUrl'),
+  sharePin: $<HTMLElement>('sharePin'),
   accountInfo: $<HTMLElement>('accountInfo'),
   accountLogin: $<HTMLButtonElement>('accountLogin'),
   accountRetry: $<HTMLButtonElement>('accountRetry'),
@@ -68,8 +73,14 @@ const summaryTab = initSummaryTab({
 for (const tab of document.querySelectorAll<HTMLButtonElement>('.tab')) {
   tab.addEventListener('click', () => {
     const summary = tab.dataset.tab === 'summary';
+    const share = tab.dataset.tab === 'share';
     document.body.classList.toggle('tab-summary', summary);
-    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+    document.body.classList.toggle('tab-share', share);
+    document.querySelectorAll<HTMLButtonElement>('.tab').forEach((t) => {
+      const selected = t === tab;
+      t.classList.toggle('active', selected);
+      t.setAttribute('aria-selected', String(selected));
+    });
     summaryTab.setVisible(summary);
   });
 }
@@ -87,7 +98,10 @@ function renderStatus() {
   els.toggle.classList.toggle('stop', isActive());
   els.toggle.disabled = captureState.status === 'starting';
   els.shareMeeting.disabled = !isActive() || !captureState.sessionId;
-  if (!isActive()) els.shareResult.textContent = '';
+  if (!isActive()) {
+    clearShareOutput();
+    els.shareResult.textContent = 'Bắt đầu phiên phụ đề để tạo liên kết chia sẻ.';
+  }
   if (captureState.status === 'error' && captureState.message) showNotice(captureState.message);
   else if (captureState.status === 'reconnecting' && captureState.message) showNotice(captureState.message, 'info');
   else if (captureState.status === 'stopped' && captureState.message) showNotice(captureState.message, 'info');
@@ -125,6 +139,14 @@ function renderFooter() {
     : 'tắt dịch';
   els.footer.textContent = `${src} → ${tgt} · Deepgram ${settings.deepgramModel} · ${tr}`;
   els.footer.title = els.footer.textContent;
+}
+
+function clearShareOutput() {
+  els.shareResult.textContent = '';
+  els.shareOutput.hidden = true;
+  els.shareUrl.value = '';
+  els.sharePin.textContent = '';
+  els.shareQr.getContext('2d')?.clearRect(0, 0, els.shareQr.width, els.shareQr.height);
 }
 
 function speakerColor(speaker: number | null) {
@@ -444,6 +466,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 els.shareMeeting.addEventListener('click', async () => {
   if (!captureState.sessionId || !isActive()) return;
+  clearShareOutput();
   const shareAuth = accountPanel.getAuth();
   if (!shareAuth || Date.parse(shareAuth.expiresAt) <= Date.now()) {
     els.shareResult.textContent = 'Hãy đăng nhập trong Cài đặt trước khi chia sẻ.';
@@ -473,7 +496,18 @@ els.shareMeeting.addEventListener('click', async () => {
       return;
     }
     const result = await sendToBackground({ type: 'SHARE_MEETING', sessionId: captureState.sessionId });
-    els.shareResult.textContent = result.ok ? `Đường dẫn: ${result.url} · PIN: ${result.pin}` : result.error;
+    if (!result.ok) {
+      els.shareResult.textContent = result.error;
+      return;
+    }
+    els.shareUrl.value = result.url;
+    els.sharePin.textContent = result.pin;
+    els.shareOutput.hidden = false;
+    try {
+      await QRCode.toCanvas(els.shareQr, result.url, { width: 180, margin: 2 });
+    } catch {
+      els.shareResult.textContent = 'Đã tạo chia sẻ nhưng không thể tạo mã QR. Bạn vẫn có thể dùng đường dẫn bên dưới.';
+    }
   } catch {
     els.shareResult.textContent = 'Không thể tạo chia sẻ. Hãy thử lại.';
   } finally {

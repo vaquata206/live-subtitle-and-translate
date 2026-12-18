@@ -15,12 +15,14 @@
   },
   "dependencies": {
     "@lst/core": "workspace:*",
-    "@lst/protocol": "workspace:*"
+    "@lst/protocol": "workspace:*",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@lst/config": "workspace:*",
     "@types/chrome": "^0.3.7",
     "@types/node": "^24.10.0",
+    "@types/qrcode": "^1.5.6",
     "eslint": "^9.39.0",
     "typescript": "~6.0.3",
     "vite": "^8.3.6",

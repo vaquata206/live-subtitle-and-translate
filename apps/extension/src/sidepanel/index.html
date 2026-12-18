@@ -8,28 +8,56 @@
   </head>
   <body>
     <header class="topbar">
-      <div class="status" id="status" data-status="idle">
-        <span class="dot"></span>
-        <span id="statusText">Sẵn sàng</span>
+      <div class="header-main">
+        <div class="status" id="status" data-status="idle">
+          <span class="dot"></span>
+          <span id="statusText">Sẵn sàng</span>
+        </div>
+        <button id="toggle" class="btn primary" type="button">▶ Bắt đầu</button>
       </div>
-      <button id="toggle" class="btn primary" type="button">▶ Bắt đầu</button>
+      <div class="account-bar">
+        <span id="accountInfo" role="status" aria-live="polite">Đang kiểm tra tài khoản…</span>
+        <button id="accountLogin" class="btn" type="button" hidden>Đăng nhập</button>
+        <button id="accountRetry" class="btn" type="button" hidden>Thử lại</button>
+      </div>
     </header>
 
-    <div class="account-bar">
-      <span id="accountInfo" role="status" aria-live="polite">Đang kiểm tra tài khoản…</span>
-      <button id="accountLogin" class="btn" type="button" hidden>Đăng nhập</button>
-      <button id="accountRetry" class="btn" type="button" hidden>Thử lại</button>
-    </div>
-
     <div id="notice" class="notice" hidden></div>
-    <div class="toolbar">
-      <button id="shareMeeting" class="btn" type="button" disabled>Chia sẻ cuộc họp</button>
-      <p id="shareResult" role="status" aria-live="polite"></p>
-    </div>
 
-    <nav class="tabs" role="tablist">
-      <button id="tabCaptions" class="tab active" type="button" role="tab" data-tab="captions">Phụ đề</button>
-      <button id="tabSummary" class="tab" type="button" role="tab" data-tab="summary">Tóm tắt &amp; Biên bản</button>
+    <nav class="tabs" role="tablist" aria-label="Nội dung cuộc họp">
+      <button
+        id="tabCaptions"
+        class="tab active"
+        type="button"
+        role="tab"
+        aria-selected="true"
+        aria-controls="transcript"
+        data-tab="captions"
+      >
+        Phụ đề
+      </button>
+      <button
+        id="tabSummary"
+        class="tab"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="summaryView"
+        data-tab="summary"
+      >
+        Tóm tắt &amp; Biên bản
+      </button>
+      <button
+        id="tabShare"
+        class="tab"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="shareView"
+        data-tab="share"
+      >
+        Chia sẻ
+      </button>
     </nav>
 
     <div class="toolbar">
@@ -66,6 +94,24 @@
 
     <div id="interim" class="interim captions-only" hidden></div>
     <button id="jump" class="jump captions-only" type="button" hidden>↓ Mới nhất</button>
+
+    <section id="shareView" class="share-view share-only" role="tabpanel" aria-labelledby="tabShare">
+      <div>
+        <h2>Chia sẻ cuộc họp</h2>
+        <p class="muted">Tạo liên kết để người khác xem phụ đề trực tiếp. Máy chủ sẽ xác nhận quyền chia sẻ.</p>
+      </div>
+      <button id="shareMeeting" class="btn primary" type="button" disabled>Chia sẻ cuộc họp</button>
+      <p id="shareResult" class="share-result" role="status" aria-live="polite"></p>
+      <div id="shareOutput" class="share-output" hidden>
+        <canvas id="shareQr" width="180" height="180" role="img" aria-label="Mã QR mở cuộc họp trực tuyến"></canvas>
+        <div class="share-details">
+          <label for="shareUrl">Đường dẫn chia sẻ</label>
+          <input id="shareUrl" type="url" readonly />
+          <p class="muted">Chọn đường dẫn để sao chép và gửi cho người tham gia.</p>
+          <p class="share-pin">Mã PIN: <strong id="sharePin"></strong></p>
+        </div>
+      </div>
+    </section>
 
     <section id="summaryView" class="summary-view summary-only">
       <div class="card">

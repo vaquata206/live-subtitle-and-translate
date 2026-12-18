@@ -15,10 +15,15 @@ export function initAccountPanel(els: {
   let revision = 0;
   let expiryTimer: number | undefined;
 
+  function setAccountInfo(text: string) {
+    els.accountInfo.textContent = text;
+    els.accountInfo.title = text;
+  }
+
   async function refresh() {
     const current = ++revision;
     window.clearTimeout(expiryTimer);
-    els.accountInfo.textContent = 'Đang kiểm tra tài khoản…';
+    setAccountInfo('Đang kiểm tra tài khoản…');
     els.accountLogin.hidden = true;
     els.accountRetry.hidden = true;
     shareAuth = null;
@@ -28,7 +33,7 @@ export function initAccountPanel(els: {
       shareAuth = auth;
       const status = extensionAuthStatus(auth);
       if (status !== 'signed_in' || !auth) {
-        els.accountInfo.textContent = status === 'expired' ? 'Phiên đăng nhập đã hết hạn.' : 'Chưa đăng nhập.';
+        setAccountInfo(status === 'expired' ? 'Phiên đăng nhập đã hết hạn.' : 'Chưa đăng nhập.');
         els.accountLogin.hidden = false;
         return;
       }
@@ -38,15 +43,15 @@ export function initAccountPanel(els: {
       );
       const account = await fetchExtensionAccount(auth);
       if (current !== revision) return;
-      els.accountInfo.textContent = `${account.name ?? 'Tài khoản'} (${account.email}) · Gói: ${account.plan}`;
+      setAccountInfo(`${account.name ?? 'Tài khoản'} (${account.email}) · Gói: ${account.plan}`);
     } catch (error) {
       if (current !== revision) return;
       if (error instanceof ExtensionAuthError && error.code === 'expired') {
         shareAuth = null;
-        els.accountInfo.textContent = 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.';
+        setAccountInfo('Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.');
         els.accountLogin.hidden = false;
       } else {
-        els.accountInfo.textContent = 'Không tải được thông tin tài khoản.';
+        setAccountInfo('Không tải được thông tin tài khoản.');
         els.accountRetry.hidden = false;
       }
     }
