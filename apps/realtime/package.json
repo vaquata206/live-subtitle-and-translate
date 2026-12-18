@@ -5,7 +5,7 @@
   "description": "Realtime service: WebSocket ingest from the extension, SSE fan-out to viewers",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/main.ts",
+    "dev": "node --import ./src/load-dev-env.mjs ./node_modules/tsx/dist/cli.mjs watch src/main.ts",
     "build": "tsdown src/main.ts --format esm --platform node --target node22 --no-dts --clean",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",

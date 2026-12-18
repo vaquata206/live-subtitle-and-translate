@@ -41,6 +41,8 @@ pnpm --filter @lst/db db:migrate   # tạo bảng + đồng bộ danh mục tín
 pnpm dev                           # chạy song song web (:3000), realtime (:4000), worker, extension (watch)
 ```
 
+Khi phát triển, realtime nạp `apps/realtime/.env.local` nếu có; `DATABASE_URL` đã đặt trong terminal được ưu tiên. Để dùng Neon, đặt URL kết nối pooled của cùng cơ sở dữ liệu với web trong tệp này. Khi triển khai, cung cấp `DATABASE_URL` qua môi trường chạy.
+
 | Lệnh                                   | Mô tả                                       |
 | -------------------------------------- | ------------------------------------------- |
 | `pnpm turbo run lint typecheck test`   | Kiểm tra toàn bộ                            |
