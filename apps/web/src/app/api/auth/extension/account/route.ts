@@ -1,14 +1,8 @@
 import { and, eq, schema, sql } from '@lst/db';
 import { NextResponse, type NextRequest } from 'next/server';
-import { getServerDb } from '@/lib/auth/server';
-import { getExtensionSession } from '@/lib/auth/extension-session';
+import { withExtensionAuth } from '@/lib/auth/api-middleware';
 
-export async function GET(request: NextRequest) {
-  const match = /^Bearer ([A-Za-z0-9_-]{32,256})$/.exec(request.headers.get('authorization') ?? '');
-  if (!match) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-  const db = getServerDb();
-  const session = await getExtensionSession(db, match[1]);
-  if (!session) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
+export const GET = withExtensionAuth(async (_request: NextRequest, { actor: session, db }) => {
   const [plan] = await db
     .select({ name: schema.plans.name })
     .from(schema.subscriptions)
@@ -28,4 +22,4 @@ export async function GET(request: NextRequest) {
     },
     { headers: { 'Cache-Control': 'no-store' } },
   );
-}
+});

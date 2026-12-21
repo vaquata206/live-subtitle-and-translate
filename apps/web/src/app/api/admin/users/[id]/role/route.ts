@@ -7,12 +7,14 @@ import {
   wouldRemoveLastAdmin,
 } from '../../../../../../lib/auth/authorization';
 import { requireAdminApiPermission } from '../../../../../../lib/auth/admin-api';
+import { withWebAuth } from '../../../../../../lib/auth/api-middleware';
+import type { CurrentUser } from '../../../../../../lib/auth/server';
 
 const { auditLogs, permissions, rolePermissions, roles, users } = schema;
 type Context = { params: Promise<{ id: string }> };
 
-export async function PATCH(request: NextRequest, context: Context) {
-  const auth = await requireAdminApiPermission('users.assign_role');
+export const PATCH = withWebAuth(async (request: NextRequest, actor: CurrentUser, context: Context) => {
+  const auth = await requireAdminApiPermission(actor, 'users.assign_role');
   if ('response' in auth) return auth.response;
   const params = RoleIdParamsSchema.safeParse(await context.params);
   const parsed = AssignRoleSchema.safeParse(await request.json().catch(() => null));
@@ -92,4 +94,4 @@ export async function PATCH(request: NextRequest, context: Context) {
     return NextResponse.json({ error: 'permission_delegation_denied' }, { status: 403 });
   if (result === 'last_admin') return NextResponse.json({ error: 'last_admin_required' }, { status: 409 });
   return NextResponse.json({ ok: true });
-}
+});

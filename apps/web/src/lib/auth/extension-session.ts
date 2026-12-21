@@ -30,6 +30,7 @@ export async function getExtensionSession(db: Database, token: string) {
       userId: schema.users.id,
       email: schema.users.email,
       name: schema.users.name,
+      expiresAt: schema.deviceRefreshTokens.expiresAt,
     })
     .from(schema.deviceRefreshTokens)
     .innerJoin(schema.deviceTokens, eq(schema.deviceRefreshTokens.deviceTokenId, schema.deviceTokens.id))

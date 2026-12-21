@@ -1,17 +1,15 @@
 import { asc, eq, schema } from '@lst/db';
 import { MeetingIdParamsSchema, MinutesUpdateEvent } from '@lst/protocol';
 import { NextResponse } from 'next/server';
-import { getCurrentUser, getServerDb } from '@/lib/auth/server';
+import { getServerDb, type CurrentUser } from '@/lib/auth/server';
+import { withWebAuth } from '@/lib/auth/api-middleware';
 import { getUserPermissions, hasPermission } from '@/lib/auth/authorization';
 import { resolveEffectiveUserEntitlements } from '@/lib/auth/entitlements';
 import { canReadRetainedContent } from '@/lib/meetings/retention';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
-export async function GET(_request: Request, context: RouteContext) {
-  const actor = await getCurrentUser();
-  if (!actor) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-
+export const GET = withWebAuth(async (_request: Request, actor: CurrentUser, context: RouteContext) => {
   const params = MeetingIdParamsSchema.safeParse(await context.params);
   if (!params.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
 
@@ -127,4 +125,4 @@ export async function GET(_request: Request, context: RouteContext) {
     },
     { headers: { 'Cache-Control': 'no-store' } },
   );
-}
+});

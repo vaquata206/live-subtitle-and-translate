@@ -5,11 +5,12 @@ import { CreateRoleSchema } from '@lst/protocol/auth';
 import { NextResponse, type NextRequest } from 'next/server';
 import { canDelegatePermissions } from '@/lib/auth/authorization';
 import { requireAdminApiPermission } from '@/lib/auth/admin-api';
+import { withWebAuth } from '@/lib/auth/api-middleware';
 
 const { auditLogs, rolePermissions, roles, users } = schema;
 
-export async function GET() {
-  const auth = await requireAdminApiPermission('roles.manage');
+export const GET = withWebAuth(async (_request: Request, actor) => {
+  const auth = await requireAdminApiPermission(actor, 'roles.manage');
   if ('response' in auth) return auth.response;
 
   const roleRows = await auth.db.select().from(roles).orderBy(roles.isSystem, roles.name);
@@ -32,10 +33,10 @@ export async function GET() {
     }),
   );
   return NextResponse.json({ roles: result, permissionCatalog });
-}
+});
 
-export async function POST(request: NextRequest) {
-  const auth = await requireAdminApiPermission('roles.manage');
+export const POST = withWebAuth(async (request: NextRequest, actor) => {
+  const auth = await requireAdminApiPermission(actor, 'roles.manage');
   if ('response' in auth) return auth.response;
   const parsed = CreateRoleSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
@@ -61,4 +62,4 @@ export async function POST(request: NextRequest) {
     });
   });
   return NextResponse.json({ id }, { status: 201 });
-}
+});

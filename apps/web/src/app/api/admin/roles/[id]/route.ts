@@ -3,13 +3,15 @@ import { UpdateRoleSchema, RoleIdParamsSchema } from '@lst/protocol/auth';
 import { NextResponse, type NextRequest } from 'next/server';
 import { canDelegatePermissions, canModifyRole } from '@/lib/auth/authorization';
 import { requireAdminApiPermission } from '@/lib/auth/admin-api';
+import { withWebAuth } from '@/lib/auth/api-middleware';
+import type { CurrentUser } from '@/lib/auth/server';
 
 const { auditLogs, rolePermissions, roles } = schema;
 
 type Context = { params: Promise<{ id: string }> };
 
-export async function PATCH(request: NextRequest, context: Context) {
-  const auth = await requireAdminApiPermission('roles.manage');
+export const PATCH = withWebAuth(async (request: NextRequest, actor: CurrentUser, context: Context) => {
+  const auth = await requireAdminApiPermission(actor, 'roles.manage');
   if ('response' in auth) return auth.response;
   const params = RoleIdParamsSchema.safeParse(await context.params);
   const parsed = UpdateRoleSchema.safeParse(await request.json().catch(() => null));
@@ -44,10 +46,10 @@ export async function PATCH(request: NextRequest, context: Context) {
   if (result === 'missing') return NextResponse.json({ error: 'not_found' }, { status: 404 });
   if (result === 'system') return NextResponse.json({ error: 'system_role_immutable' }, { status: 403 });
   return NextResponse.json({ ok: true });
-}
+});
 
-export async function DELETE(_request: NextRequest, context: Context) {
-  const auth = await requireAdminApiPermission('roles.manage');
+export const DELETE = withWebAuth(async (_request: NextRequest, actor: CurrentUser, context: Context) => {
+  const auth = await requireAdminApiPermission(actor, 'roles.manage');
   if ('response' in auth) return auth.response;
   const params = RoleIdParamsSchema.safeParse(await context.params);
   if (!params.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
@@ -76,4 +78,4 @@ export async function DELETE(_request: NextRequest, context: Context) {
   if (result === 'system') return NextResponse.json({ error: 'system_role_immutable' }, { status: 403 });
   if (result === 'assigned') return NextResponse.json({ error: 'role_has_users' }, { status: 409 });
   return NextResponse.json({ ok: true });
-}
+});

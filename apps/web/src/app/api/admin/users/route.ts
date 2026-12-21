@@ -2,9 +2,10 @@ import { asc, eq, schema } from '@lst/db';
 import { NextResponse } from 'next/server';
 import { hasPermission } from '@/lib/auth/authorization';
 import { requireAdminApiPermission } from '@/lib/auth/admin-api';
+import { withWebAuth } from '@/lib/auth/api-middleware';
 
-export async function GET() {
-  const auth = await requireAdminApiPermission('users.read');
+export const GET = withWebAuth(async (_request: Request, actor) => {
+  const auth = await requireAdminApiPermission(actor, 'users.read');
   if ('response' in auth) return auth.response;
 
   const rows = await auth.db
@@ -23,4 +24,4 @@ export async function GET() {
     })),
     canAssignRole: hasPermission(auth.permissions, 'users.assign_role'),
   });
-}
+});

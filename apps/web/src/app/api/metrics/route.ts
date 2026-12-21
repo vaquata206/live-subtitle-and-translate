@@ -2,15 +2,13 @@ import { and, count, eq, gte, inArray, lt, schema, sum } from '@lst/db';
 import { UsageMetricsQuerySchema } from '@lst/protocol';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getUserPermissions, hasPermission } from '@/lib/auth/authorization';
-import { getCurrentUser, getServerDb } from '@/lib/auth/server';
+import { getServerDb } from '@/lib/auth/server';
+import { withWebAuth } from '@/lib/auth/api-middleware';
 import { resolveMetricsRange } from '@/lib/metrics/date-range';
 
 const METRIC_KINDS = ['ai.managed_stt_seconds', 'ai.managed_llm_tokens'] as const;
 
-export async function GET(request: NextRequest) {
-  const actor = await getCurrentUser();
-  if (!actor) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-
+export const GET = withWebAuth(async (request: NextRequest, actor) => {
   const parsed = UsageMetricsQuerySchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
   if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
 
@@ -75,4 +73,4 @@ export async function GET(request: NextRequest) {
     },
     { headers: { 'Cache-Control': 'private, no-store' } },
   );
-}
+});

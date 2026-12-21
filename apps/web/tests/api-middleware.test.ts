@@ -1,0 +1,103 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+
+const mocks = vi.hoisted(() => ({
+  getCurrentUser: vi.fn(),
+  getServerDb: vi.fn(() => ({ marker: 'db' })),
+  getExtensionSession: vi.fn(),
+  getUserPermissions: vi.fn(),
+}));
+
+vi.mock('../src/lib/auth/server', () => ({
+  getCurrentUser: mocks.getCurrentUser,
+  getServerDb: mocks.getServerDb,
+}));
+vi.mock('../src/lib/auth/extension-session', () => ({
+  getExtensionSession: mocks.getExtensionSession,
+}));
+vi.mock('../src/lib/auth/authorization', () => ({
+  getUserPermissions: mocks.getUserPermissions,
+  hasPermission: (permissions: Set<string>, key: string) => permissions.has(key),
+}));
+
+import { withExtensionAuth, withWebAuth } from '../src/lib/auth/api-middleware';
+import { GET as getAdminUsers } from '../src/app/api/admin/users/route';
+import { GET as getMeeting } from '../src/app/api/meetings/[id]/route';
+import { GET as getExtensionAccount } from '../src/app/api/auth/extension/account/route';
+
+const token = 'T'.repeat(43);
+const request = (authorization?: string) =>
+  new Request('http://localhost/api/test', {
+    headers: authorization ? { authorization } : {},
+  });
+
+describe('API authentication middleware', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('rejects unauthenticated web requests before the handler, including forged identity headers', async () => {
+    mocks.getCurrentUser.mockResolvedValue(null);
+    const handler = vi.fn(async () => new Response(null, { status: 204 }));
+    const route = withWebAuth(handler);
+    const response = await route(new Request('http://localhost/api/test', { headers: { 'x-user-id': 'admin' } }));
+    expect(response.status).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
+    expect((await getAdminUsers(request())).status).toBe(401);
+    expect((await getMeeting(request(), { params: Promise.resolve({ id: 'meeting-id' }) })).status).toBe(401);
+    expect(mocks.getUserPermissions).not.toHaveBeenCalled();
+  });
+
+  it('still denies an authenticated user without the required admin permission', async () => {
+    mocks.getCurrentUser.mockResolvedValue({ id: 'actor-id' });
+    mocks.getUserPermissions.mockResolvedValue(new Set());
+    expect((await getAdminUsers(request())).status).toBe(403);
+    expect(mocks.getUserPermissions).toHaveBeenCalledWith({ marker: 'db' }, 'actor-id');
+  });
+
+  it('passes the authenticated web actor and dynamic route context to the handler', async () => {
+    const actor = { id: 'actor-id' };
+    const context = { params: Promise.resolve({ id: 'meeting-id' }) };
+    mocks.getCurrentUser.mockResolvedValue(actor);
+    const handler = vi.fn(async (_request: Request, _actor: unknown, _context: typeof context) => new Response());
+    const input = request();
+    expect((await withWebAuth(handler)(input, context)).status).toBe(200);
+    expect(handler).toHaveBeenCalledWith(input, actor, context);
+  });
+
+  it.each([undefined, 'Basic abc', 'Bearer short', `Bearer ${token} extra`])(
+    'rejects an absent or malformed authorization header',
+    async (header) => {
+      const handler = vi.fn(async () => new Response());
+      expect((await withExtensionAuth(handler)(request(header))).status).toBe(401);
+      expect(mocks.getExtensionSession).not.toHaveBeenCalled();
+      expect(handler).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects an invalid, expired or revoked extension session before the handler', async () => {
+    mocks.getExtensionSession.mockResolvedValue(null);
+    const handler = vi.fn(async () => new Response());
+    expect((await withExtensionAuth(handler)(request(`Bearer ${token}`))).status).toBe(401);
+    expect(
+      (
+        await getExtensionAccount(
+          new NextRequest('http://localhost/api/auth/extension/account', {
+            headers: { authorization: `Bearer ${token}` },
+          }),
+        )
+      ).status,
+    ).toBe(401);
+    expect(mocks.getExtensionSession).toHaveBeenCalledWith({ marker: 'db' }, token);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('passes a validated extension session to the handler', async () => {
+    const actor = { userId: 'owner-id' };
+    mocks.getExtensionSession.mockResolvedValue(actor);
+    const handler = vi.fn(async () => new Response(null, { status: 204 }));
+    const input = request(`Bearer ${token}`);
+    expect((await withExtensionAuth(handler)(input)).status).toBe(204);
+    expect(handler).toHaveBeenCalledWith(input, { actor, db: { marker: 'db' }, token });
+  });
+});

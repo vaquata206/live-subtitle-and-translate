@@ -3,11 +3,12 @@ import { defaultRolePermissions } from '@lst/db/permissions';
 import { NextResponse } from 'next/server';
 import { canAssignRolePermissions, getUserRole } from '@/lib/auth/authorization';
 import { requireAdminApiPermission } from '@/lib/auth/admin-api';
+import { withWebAuth } from '@/lib/auth/api-middleware';
 
 const { permissions, rolePermissions, roles } = schema;
 
-export async function GET() {
-  const auth = await requireAdminApiPermission('users.assign_role');
+export const GET = withWebAuth(async (_request: Request, actor) => {
+  const auth = await requireAdminApiPermission(actor, 'users.assign_role');
   if ('response' in auth) return auth.response;
   const actorRole = await getUserRole(auth.db, auth.actor.id);
 
@@ -26,4 +27,4 @@ export async function GET() {
     }),
   );
   return NextResponse.json({ roles: assignableRoles.filter((role) => role !== null) });
-}
+});
