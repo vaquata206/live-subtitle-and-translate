@@ -1,6 +1,6 @@
 # Đặc tả V1
 
-**Trạng thái:** bản nháp để chốt yêu cầu. Chưa triển khai code.
+**Trạng thái:** yêu cầu và quyết định kiến trúc V1 đã chốt. Đăng nhập extension, yêu cầu chia sẻ, WebSocket ingest, PostgreSQL persistence và API lịch sử owner đã có. Việc dùng một token phiên cho web/realtime, tạo và lưu PIN phía server, và viewer live qua SSE là mục tiêu chưa triển khai.
 
 ## Mục tiêu
 
@@ -17,21 +17,46 @@ Sau khi đăng nhập, người dùng vào `/app`, một khu vực quản trị 
 - User chỉ xem Dashboard và cuộc họp thuộc mình. Admin có permission phù hợp xem tổng hợp toàn hệ thống.
 - Dashboard hiển thị phút STT (tổng giây audio / 60), token LLM (`total_tokens`) và số cuộc họp theo `started_at`, tính cả meeting live. Cho chọn tháng hoặc khoảng thời gian; mặc định tháng hiện tại, dùng múi giờ trong hồ sơ tài khoản.
 - Trang Cuộc họp liệt kê cuộc họp đang diễn ra và đã kết thúc. Chọn một cuộc họp mở trang chi tiết gồm thông tin, phụ đề/bản dịch và biên bản.
-- Extension → realtime → DB → web persistence cho phép meeting, segment, translation và minutes đã được phép chia sẻ hiển thị trên web. Viewer công khai chỉ xem được khi cuộc họp còn live, cần PIN riêng và tuân thủ `publish.live`, `share.pin_link` cùng entitlement tương ứng.
+- Extension → realtime → DB → web persistence cho phép meeting, segment, translation và minutes đã được phép chia sẻ hiển thị trên web. Chủ cuộc họp có thể xem lại nội dung đã lưu trong `/app/meetings` sau khi kết thúc, theo permission và `history.retention_days`; phiên chỉ lưu cục bộ không xuất hiện trên website. Viewer công khai chỉ xem được khi cuộc họp còn live, cần PIN riêng và tuân thủ `publish.live`, `share.pin_link` cùng entitlement tương ứng.
 - Tính năng không được entitlement cấp cho user vẫn hiện trong menu kèm biểu tượng khóa và “Nâng cấp”. Admin bypass giới hạn entitlement phía server; quyền scope/privacy của dữ liệu vẫn áp dụng.
 - Thay đổi quyền, gán role, đọc content own và denied cross-owner content access được audit. Audit chỉ lưu actor/target ID, action, thời gian và metadata an toàn; không lưu transcript, bản dịch, biên bản, email, token hoặc mã truy cập.
 
 ## Luồng đăng nhập và chia sẻ từ extension
 
-**Trạng thái:** nghiệp vụ đã chốt; các thay đổi extension tương ứng chưa triển khai. Tham số URL web được nhúng/cấu hình lúc build extension bằng `VITE_WEB_APP_URL`.
+**Trạng thái:** nghiệp vụ đã chốt; một phần luồng hiện có cần thay đổi theo quyết định bên dưới. Tham số URL web được nhúng/cấu hình lúc build extension bằng `VITE_WEB_APP_URL`.
 
 - Đăng nhập extension dùng Google OAuth và cùng tài khoản với web. Đăng nhập chỉ cần để chia sẻ; ghi âm, phụ đề, dịch và lưu phiên cục bộ vẫn dùng được khi chưa đăng nhập.
 - Bắt đầu capture không tự động gửi dữ liệu lên web. Chỉ khi người dùng bấm **Chia sẻ cuộc họp** thì extension mới yêu cầu xác thực và bắt đầu publish.
 - Chỉ gửi segment phát sinh sau khi thao tác chia sẻ được server chấp nhận; không gửi ngược transcript đã có trước đó trong phiên.
 - Server phải kiểm tra người dùng đã đăng nhập và có cả entitlement `publish.live` và `share.pin_link`. Extension hiển thị thông báo cụ thể nếu chưa đăng nhập hoặc không đủ quyền; không được publish khi bị từ chối. Phiên cục bộ tiếp tục hoạt động.
-- Khi chia sẻ được chấp nhận, extension hiển thị đường dẫn viewer và PIN riêng 6–12 chữ số cho cuộc họp. Người xem không cần tài khoản nhưng phải nhập PIN hợp lệ.
+- Khi chia sẻ được chấp nhận, server tạo PIN ngẫu nhiên 6–12 chữ số, lưu PIN gốc cùng hash vào DB và trả PIN cùng đường dẫn viewer cho extension hiển thị. Viewer không cần tài khoản nhưng phải nhập PIN hợp lệ.
 - Viewer công khai chỉ đọc nội dung trong thời gian cuộc họp live. Khi phiên kết thúc, viewer từ chối truy cập kể cả khi có đường dẫn và PIN; lịch sử của chủ cuộc họp trên dashboard vẫn theo quyền và retention hiện hành.
 - Quyền phải được kiểm tra phía server tại điểm cấp quyền/tạo chia sẻ và điểm đọc viewer; ẩn hoặc khóa nút ở extension chỉ là UX, không thay thế kiểm soát truy cập.
+- Extension dùng cùng token phiên đăng nhập để gọi API web và xác thực WebSocket realtime, không cấp publisher token riêng. Đăng nhập không tự cho phép gửi nội dung: realtime kiểm tra owner, meeting/share còn live và cả `publish.live` lẫn `share.pin_link` trước khi chấp nhận publish.
+
+## Kiến trúc realtime và xem lại cuộc họp
+
+- `apps/realtime` là service Node.js riêng dùng Fastify và WebSocket. Extension publish theo giao thức có version tại `/v1/publish`; schema và kiểm tra message dùng `@lst/protocol`.
+- `apps/web` giữ trách nhiệm xác thực tài khoản, tạo share, kiểm tra PIN, phục vụ API danh sách/chi tiết và áp dụng permission, entitlement, retention. Realtime service không thay thế các kiểm tra quyền đọc của web.
+- PostgreSQL dùng chung là nguồn dữ liệu chuẩn cho meeting và nội dung. Mục tiêu là ghi nội dung, event phục vụ replay và sequence trong cùng transaction, chỉ ACK sau commit; retry/resume dùng meeting ID và sequence để tránh ghi trùng. Interim segment không được lưu bền vững.
+- Realtime là service riêng nhưng giai đoạn này chỉ chạy tối đa một instance/một process, kể cả khi rollout; không autoscale hoặc chạy hai bản song song. Sự cố/restart/deploy làm gián đoạn kết nối live; extension và viewer phải reconnect và đồng bộ lại.
+- Mục tiêu fan-out viewer là SSE ngay trong process realtime: sau commit, service gửi event tới registry subscriber theo meeting trong bộ nhớ. Không thêm Redis Pub/Sub, broker, worker hoặc service khác cho luồng này. Registry không phải nguồn dữ liệu chuẩn; khi reconnect, SSE dùng sequence/`Last-Event-ID` để phát lại phần thiếu từ PostgreSQL hoặc gửi snapshot mới nếu event replay không còn.
+- Khi viewer mới vào, đăng ký subscriber trước khi đọc snapshot cùng mốc sequence nhất quán, sau đó gửi event lớn hơn mốc và loại trùng. Nếu việc phát event bị lỗi hoặc không đảm bảo tính liên tục, ngắt SSE để client reconnect và đồng bộ lại thay vì bỏ sót âm thầm.
+- Viewer gửi PIN tới API web để xác minh. Sau khi xác minh, cấp quyền xem ngắn hạn, chỉ đọc và giới hạn theo meeting; không truyền PIN trong URL hoặc log. Kết nối SSE kết thúc hoặc bị thu hồi khi meeting kết thúc.
+- Trang `/app/meetings` là lịch sử riêng của chủ tài khoản, không phải public viewer: meeting đã kết thúc và nội dung đã publish vẫn đọc được theo quyền/retention. Chỉ dữ liệu phát sinh sau khi server chấp nhận chia sẻ được gửi lên; transcript cục bộ trước thời điểm đó không được đồng bộ ngược.
+
+### Luồng kỹ thuật hiện có
+
+1. Người dùng đăng nhập bằng Google trong extension. Web xác minh OAuth ở server, tìm/tạo tài khoản và cấp extension access token; extension giữ token cục bộ. Đăng nhập chưa tạo meeting hoặc gửi transcript.
+2. Khi capture bắt đầu, extension tạo session cục bộ. Người dùng bấm **Chia sẻ cuộc họp** thì extension gọi `POST /api/extension/share` bằng extension access token, gửi `clientMeetingId`, metadata cơ bản và PIN.
+3. API kiểm tra đăng nhập, validate body bằng schema, kiểm tra `publish.live` và `share.pin_link`, rồi trong transaction tìm/tạo meeting live và share. PIN được hash trong DB. API trả `meetingId`, `slug`, publisher token ngẫu nhiên hết hạn sau một giờ và expiry; token được ghi vào bảng `extension_access_tokens`.
+4. Extension kết nối WebSocket tới `apps/realtime` tại `/v1/publish`, rồi gửi `hello` có `protocol`, `clientVersion`, publisher token, `clientMeetingId` và `meetingId`. Server kiểm tra kích thước/frame, JSON/schema, timeout handshake và protocol version; sau đó xác thực token, mở hoặc resume meeting, rồi trả `welcome` cùng `ackedSeq`.
+5. Extension đánh số các event bền vững tuần tự. Hiện tại `segment.final`, bản dịch, đổi tên speaker, summary/minutes, đổi metadata và kết thúc meeting được hỗ trợ; `segment.interim` không được lưu bền vững. Client chờ ACK trước khi lưu sequence đã xác nhận vào session cục bộ.
+6. Realtime serialize xử lý event, từ chối sequence gap, bỏ qua sequence đã ghi, và gọi persistence. Persistence khóa meeting, ghi event/cập nhật `lastSeq` trong PostgreSQL transaction; chỉ khi handler hoàn tất server mới gửi ACK. WebSocket hiện chưa fan-out event sang viewer.
+7. Chủ tài khoản xem lịch sử qua `/api/meetings`, chi tiết qua `/api/meetings/{id}` và content qua `/api/meetings/{id}/content`; API áp dụng owner scope, permission và retention.
+8. Viewer công khai gửi PIN tới `POST /api/public/meetings/{slug}/content`; server kiểm tra PIN, rate limit, entitlement và retention rồi trả snapshot một lần. Trang viewer hiện không mở SSE nên không tự nhận event mới.
+
+**Khoảng cách cần xử lý trước khi hoàn tất V1:** hiện API share cấp publisher token riêng và nhận PIN từ extension; realtime xác thực publisher token, còn `openSession` hiện chỉ kiểm tra lại `publish.live`. Cần chuyển cả hai sang token phiên extension dùng chung, yêu cầu meeting/share có owner đúng và kiểm tra cả hai entitlement. Server cần tạo PIN, lưu PIN gốc cùng hash và trả cùng PIN khi retry có cùng `clientMeetingId` và share vẫn live. Viewer SSE, quyền xem ngắn hạn sau khi PIN hợp lệ và chặn public access tuyệt đối khi meeting ended chưa hoàn tất; API hiện có thể cho xem meeting ended nếu share cho phép xem transcript sau họp.
 
 ## Ngoài phạm vi V1
 
@@ -68,6 +93,8 @@ Sau khi đăng nhập, người dùng vào `/app`, một khu vực quản trị 
 ## Các quyết định đã chốt
 
 - Viewer công khai được nằm trong V1; mỗi cuộc họp dùng một mã truy cập riêng.
+- Realtime là service riêng, tối đa một instance/một process; WebSocket nhận dữ liệu, PostgreSQL lưu bền, SSE phát trực tiếp cho viewer từ registry trong bộ nhớ. Không dùng Redis/broker cho luồng này; client reconnect dựa trên sequence và dữ liệu PostgreSQL.
+- Chủ tài khoản xem lại meeting đã kết thúc và nội dung đã publish trong khu vực đăng nhập theo `history.retention_days`. Public viewer không được xem lại sau khi meeting kết thúc.
 - Chỉ được cấp lại một permission nếu người cấp đang có permission đó. Người được cấp `roles.manage` chỉ có thể cấu hình các permission họ có quyền cấp.
 - Phải chuyển/reassign toàn bộ user khỏi role tùy chỉnh trước khi xóa role.
 - Admin bỏ qua `history.retention_days`, nhưng vẫn không được đọc nội dung cuộc họp người khác.
