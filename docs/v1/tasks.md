@@ -2,6 +2,19 @@
 
 Mỗi mục dưới đây là **một PR độc lập**. Các PR không được bỏ test denied-path cho permission/entitlement. Mọi migration sinh bằng `corepack pnpm --filter @lst/db db:generate`; không sửa migration đã áp dụng bằng tay. Chiến lược ưu tiên additive/backfill; không drop cột `users.role` enum trong V1 rollout đầu.
 
+## Theo dõi tính năng chia sẻ cuộc họp
+
+Trạng thái dưới đây chỉ áp dụng cho phạm vi chia sẻ realtime, không khẳng định các PR khác đã được nghiệm thu.
+
+| Công việc                                                   | Trạng thái                 | Ghi chú                                                                                                                    |
+| ----------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Rà soát hợp đồng hiện tại và ghi nhận quyết định PIN/replay | Hoàn tất                   | Đã đối chiếu schema, API và client; kết quả và các điểm chưa chốt ở [decisions.md](./decisions.md). Chưa thay đổi code/DB. |
+| Đăng nhập extension, ingest và lịch sử owner (PR 5/9)       | Một phần                   | Đã có OAuth, WebSocket ingest, persistence và API owner; chưa đáp ứng toàn bộ tiêu chí token chung, quyền và replay.       |
+| Thiết kế chuyển tiếp API/auth và kế hoạch rollout           | Chưa thực hiện — tiếp theo | Giữ hỗ trợ client/protocol cũ, xử lý API ghi đè PIN, rollback và xin duyệt thay đổi auth; không mặc định phá hợp đồng cũ.  |
+| Chia sẻ và PIN phía server (PR 10)                          | Một phần — chưa nghiệm thu | Đã có API share và publisher; server chưa tạo/lưu PIN gốc, chưa dùng chung token như mục tiêu.                             |
+| Replay và viewer SSE (PR 5/11)                              | Chưa hoàn tất              | Viewer hiện chỉ nhận snapshot, chưa có event log replay đầy đủ/SSE.                                                        |
+| Chính sách vận hành trước rollout                           | Chưa chốt                  | Cần quyết định thời hạn/xóa PIN gốc và backup, cách dọn replay 24 giờ và khoảng thu hồi quyền tối đa.                      |
+
 ## PR 1a — Harness kiểm thử migration
 
 **Mục tiêu:** thiết lập Vitest integration harness an toàn cho migration DB.
@@ -105,12 +118,12 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 - Luồng extension → realtime → PostgreSQL lưu meeting/content thực tế và API web đọc được theo owner/quyền share; không dùng mock.
 - WebSocket xác thực cùng token phiên extension dùng cho API web; chỉ mở/resume meeting của owner khi share còn bật/live và server kiểm tra cả `publish.live` lẫn `share.pin_link`. Token đã thu hồi/hết hạn, meeting khác owner hoặc thiếu entitlement phải bị từ chối.
-- Realtime lưu nội dung, event phục vụ replay và sequence trong cùng transaction; ACK sau commit. Sequence/meeting ID hỗ trợ retry/resume idempotent. Interim segment không lưu bền vững.
+- Realtime lưu nội dung, event phục vụ replay và sequence trong cùng transaction; ACK sau commit. Sequence/meeting ID hỗ trợ retry/resume idempotent. Interim segment không lưu bền vững. Event replay hết hạn sau 24 giờ kể từ khi ghi, sau đó không được replay và phải được dọn khỏi DB; không thêm service để dọn.
 - Resume/retry meeting idempotent theo meeting ID/sequence.
 - Usage event có source-event key duy nhất, units rõ ràng và không chứa transcript/minutes.
 - Retry cùng source key không tăng usage hai lần; event và counter cập nhật transactionally hoặc rollup rebuild được.
 
-**Test bắt buộc:** PostgreSQL persistence; duplicate event/retry; concurrent writes; DB rollback; synthetic meeting data; không có PII/content trong event payload.
+**Test bắt buộc:** PostgreSQL persistence; duplicate event/retry; concurrent writes; DB rollback; synthetic meeting data; replay hết hạn và snapshot fallback; usage event không chứa PII/content, replay payload không rò vào log.
 
 **Dự kiến chạm:** `apps/extension/src/`, `apps/realtime/src/`, `apps/worker/src/`, `packages/db/src/schema.ts`, `packages/protocol/src/`, migration mới, tests realtime/worker/db.
 
@@ -203,12 +216,13 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - Realtime kiểm tra phiên hợp lệ, owner, share live/đang bật và cả hai entitlement khi handshake/resume; đóng kết nối đang mở nếu phiên hết hạn/bị thu hồi, quyền bị thu hồi hoặc meeting kết thúc.
 - Server là nơi quyết định quyền; các nhánh denied không tạo share, không mở publisher và không gửi transcript ra web. Phiên ghi âm cục bộ vẫn tiếp tục.
 - Khi được phép, server tạo/định danh meeting, tạo PIN CSPRNG 6–12 chữ số, lưu PIN gốc cùng hash có salt và trả link/PIN cho owner. Retry cùng `clientMeetingId` kể cả đồng thời hoặc mất response trả cùng meeting/slug/PIN khi share vẫn live; không kích hoạt lại share ended/thu hồi.
-- Giới hạn đọc PIN gốc cho owner đã xác thực; không đưa PIN/token vào log, URL hoặc metadata công khai. Xác định bảo vệ DB/backup và thời hạn lưu/xóa PIN gốc trước rollout.
-- Thiết kế migration additive và tương thích extension đã cài theo `MIN_SUPPORTED_PROTOCOL`; chốt cách xử lý share cũ chỉ có hash, không nới kiểm tra quyền trong đường chuyển tiếp. Không sửa migration đã áp dụng.
+- Giới hạn đọc PIN gốc cho owner đã xác thực; không đưa PIN/token vào log, URL hoặc metadata công khai. Giữ PIN gốc cả sau khi share kết thúc/thu hồi; xác định bảo vệ DB/backup và thời hạn lưu/xóa tối đa trước rollout. Không triển khai đổi PIN.
+- Thiết kế migration additive và tương thích extension đã cài theo `MIN_SUPPORTED_PROTOCOL`; share cũ chỉ có hash phải được owner cung cấp PIN cũ và server xác thực thành công trước khi lưu PIN gốc. Không tự đổi PIN hay nới kiểm tra quyền trong đường chuyển tiếp. Không sửa migration đã áp dụng.
+- Xử lý endpoint web hiện có thể ghi đè `pinHash`: bảo đảm PIN gốc và hash nhất quán, không âm thầm đổi PIN; thiết kế tương thích và kế hoạch rollout/rollback trước khi thay đổi hành vi.
 - Chỉ gửi segment phát sinh sau khi server chấp nhận chia sẻ; không đồng bộ ngược transcript đã có trước đó trong phiên.
 - Lỗi tạo share/kết nối được hiển thị rõ và có thể thử lại mà không tạo meeting/share trùng.
 
-**Test bắt buộc:** chưa đăng nhập, thiếu từng entitlement, token hết hạn/thu hồi và kết nối đang mở, cross-owner, share không live, server lỗi, PIN server tạo và trả lại nhất quán khi retry/đồng thời, PIN sai và không rò qua log/metadata, tương thích client/share cũ, capture không tự publish, stop capture và không gửi content trước khi cấp quyền.
+**Test bắt buộc:** chưa đăng nhập, thiếu từng entitlement, token hết hạn/thu hồi và kết nối đang mở, cross-owner, share không live, server lỗi, PIN server tạo và trả lại nhất quán khi retry/đồng thời, PIN sai và không rò qua log/metadata, khôi phục PIN cũ đúng/sai và chỉ owner, không đổi PIN/không lệch hash qua các endpoint, tương thích client/share cũ, capture không tự publish, stop capture và không gửi content trước khi cấp quyền.
 
 **Dự kiến chạm:** `apps/extension/src/sidepanel/`, `apps/extension/src/background/`, `apps/extension/src/background/publisher.ts`, `apps/web/src/app/api/meetings/`, `apps/realtime/src/`, `packages/protocol/src/` và tests.
 
@@ -225,7 +239,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - Viewer vẫn không yêu cầu đăng nhập, nhưng luôn yêu cầu PIN 6–12 chữ số hợp lệ của đúng cuộc họp.
 - Sau khi PIN hợp lệ, server cấp quyền xem ngắn hạn, chỉ đọc, giới hạn theo meeting; PIN/access token không nằm trong URL hoặc log.
 - Tối đa một instance/một process realtime, kể cả khi rollout. Sau DB commit, realtime phát event qua SSE tới registry subscriber theo meeting trong bộ nhớ; không bổ sung Redis Pub/Sub, broker, worker hoặc service khác cho luồng này.
-- Viewer nhận snapshot nhất quán cùng mốc sequence rồi event mới qua SSE; đăng ký subscriber trước snapshot và loại trùng theo sequence để không mất event ở ranh giới. SSE reconnect dùng `Last-Event-ID` để replay từ PostgreSQL; nếu event không còn, gửi snapshot mới.
+- Viewer nhận snapshot nhất quán cùng mốc sequence rồi event mới qua SSE; đăng ký subscriber trước snapshot và loại trùng theo sequence để không mất event ở ranh giới. SSE reconnect dùng `Last-Event-ID` để replay event chưa quá 24 giờ từ PostgreSQL; nếu event hết hạn hoặc không còn, gửi snapshot mới.
 - Khi event không phát được hoặc luồng mất tính liên tục, ngắt SSE để client reconnect và đồng bộ lại; giới hạn bộ nhớ/đệm của subscriber chậm. Extension/viewer tự reconnect sau service restart và hiển thị trạng thái kết nối.
 - Kiểm tra trạng thái/phiên/quyền từ DB định kỳ và trước khi phát nội dung để phát hiện meeting/share bị kết thúc hoặc thu hồi bởi API web, kể cả khi không có event mới; chốt khoảng thu hồi tối đa trước rollout. Lỗi kiểm tra phải ngừng cấp nội dung.
 - Server từ chối trước khi trả metadata/content nếu PIN sai, share không hợp lệ, entitlement không còn hợp lệ hoặc meeting đã ended; không dựa vào trạng thái UI phía client.
