@@ -64,7 +64,12 @@ Khi triển khai, đặt `NEXT_PUBLIC_APP_URL` thành URL công khai của trang
 
 Kiểm thử giao diện: chạy `corepack pnpm --filter @lst/web test:e2e:install` một lần, rồi `corepack pnpm --filter @lst/web test:e2e`. Playwright tự chạy web dev nếu chưa có server; CI kiểm thử bản production sau build. Bộ kiểm thử bao gồm điều hướng bàn phím, gói demo, responsive và axe WCAG 2.2 AA ở chế độ sáng/tối. Nếu chính sách Windows chặn Chromium, cần môi trường kiểm thử được cho phép; không vô hiệu hóa chính sách bảo vệ.
 
-Kiểm thử dashboard đã đăng nhập: đặt `DB_TEST_ADMIN_URL` trỏ tới PostgreSQL trên loopback có tên database bắt đầu bằng `test`, rồi chạy `corepack pnpm --filter @lst/web test:e2e:app`. Bộ kiểm thử tạo database tạm, seed người dùng giả và tự dọn database sau khi hoàn tất. Để quay lại nội dung `/app` trước PR7, đặt `APP_DASHBOARD_V1_ENABLED=false`.
+Kiểm thử dashboard đã đăng nhập:
+
+- Docker/local: đặt `DB_TEST_ADMIN_URL` trỏ tới PostgreSQL trên loopback có tên database bắt đầu bằng `test`, rồi chạy `corepack pnpm --filter @lst/web test:e2e:app`. Bộ kiểm thử tạo database tạm, seed người dùng giả và tự dọn database sau khi hoàn tất.
+- Neon: đặt `DB_TEST_PROVIDER=neon`, `NEON_TEST_DATABASE_URL` tới direct endpoint của nhánh test riêng, `NEON_TEST_BRANCH_ID` và `NEON_PRODUCTION_BRANCH_ID`, rồi chạy cùng lệnh. Harness reset schema `public` trong nhánh test và không áp dụng cho production. Nhánh test chỉ dùng fixture synthetic.
+
+Không đưa `NEON_API_KEY` hoặc URL có credential vào source code, issue, log hoặc client bundle.
 
 Danh sách `/app/meetings` lọc cuộc họp đang diễn ra hoặc đã kết thúc và phân trang phía server; phạm vi dữ liệu vẫn theo quyền metadata của tài khoản.
 Nội dung cuộc họp đã kết thúc trong trang riêng của chủ cuộc họp chỉ đọc được trong `history.retention_days`; cuộc họp live vẫn đọc được với mức `0`. Viewer công khai chỉ truy cập khi cuộc họp đang live. Chi tiết xem [quyết định retention](docs/v1/decisions.md#thời-hạn-xem-nội-dung-cuộc-họp--đã-chốt-trong-pr-8).

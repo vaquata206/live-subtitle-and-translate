@@ -144,8 +144,12 @@ khi ended/revoked và không được xem việc code/test hoàn tất là phê 
 2. Sao lưu bằng `pg_dump --format=custom --file=<protected-backup-file> <database>` qua cơ chế
    cấp credential an toàn; không đưa secret vào command history. Xác minh restore vào DB cô lập.
 3. Với PostgreSQL local riêng cho test, đặt `DB_TEST_ADMIN_URL` trỏ localhost/loopback, tên DB
-   bắt đầu bằng `test`. Chạy `corepack pnpm --filter @lst/db test:integration` và
-   `corepack pnpm --filter @lst/web test:integration`. Harness chỉ tạo/xóa database test ngẫu nhiên.
+   bắt đầu bằng `test`. Hoặc dùng Neon branch test: đặt `DB_TEST_PROVIDER=neon`,
+   `NEON_TEST_DATABASE_URL` tới direct endpoint của nhánh test, `NEON_TEST_BRANCH_ID` và
+   `NEON_PRODUCTION_BRANCH_ID`. Guard Neon chỉ cho phép nhánh test được khai báo rõ ràng, không
+   chấp nhận endpoint `-pooler` hoặc trùng production; không dùng dữ liệu production. Chạy
+   `corepack pnpm --filter @lst/db test:integration` và `corepack pnpm --filter @lst/web test:integration`.
+   Harness tạo/xóa database local ngẫu nhiên hoặc reset schema `public` trong nhánh Neon test.
    Test gồm nâng cấp 0007→0008 bảo toàn hash/slug/revocation, concurrent create/retry/quota,
    writer web+extension và từ chối share hash-only/cross-owner mà không ghi đè dữ liệu.
 4. Sau phê duyệt, áp migration đã sinh bằng `corepack pnpm --filter @lst/db db:migrate`.

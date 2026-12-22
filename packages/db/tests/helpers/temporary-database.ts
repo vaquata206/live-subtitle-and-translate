@@ -11,6 +11,8 @@ export type TemporaryDatabase = {
   cleanup: () => Promise<void>;
 };
 
+export type TestDatabaseProvider = 'local' | 'neon';
+
 function isLoopbackHost(hostname: string): boolean {
   const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (normalized === 'localhost' || normalized === '::1') return true;
@@ -48,7 +50,84 @@ export function parseAdminUrl(value: string | undefined): URL {
   return url;
 }
 
+export function getTestDatabaseProvider(): TestDatabaseProvider {
+  const provider = process.env.DB_TEST_PROVIDER?.trim().toLowerCase();
+  if (!provider) return 'local';
+  if (provider === 'local' || provider === 'neon') return provider;
+  throw new Error('DB_TEST_PROVIDER must be local or neon.');
+}
+
+export function parseNeonTestBranch(
+  databaseUrl: string | undefined,
+  branchId: string | undefined,
+  productionBranchId: string | undefined,
+): URL {
+  if (!databaseUrl) {
+    throw new Error(
+      'NEON_TEST_DATABASE_URL must point to the direct database endpoint of an explicit Neon test branch.',
+    );
+  }
+  if (!branchId) {
+    throw new Error('NEON_TEST_BRANCH_ID is required for Neon integration tests.');
+  }
+  if (!/^br-[a-zA-Z0-9-]+$/.test(branchId)) {
+    throw new Error('NEON_TEST_BRANCH_ID must be a valid Neon branch ID.');
+  }
+  if (productionBranchId && branchId === productionBranchId) {
+    throw new Error('NEON_TEST_BRANCH_ID cannot be the production branch ID.');
+  }
+
+  let url: URL;
+  try {
+    url = new URL(databaseUrl);
+  } catch {
+    throw new Error('NEON_TEST_DATABASE_URL must be a valid PostgreSQL connection URL.');
+  }
+  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
+    throw new Error('NEON_TEST_DATABASE_URL must use the postgres or postgresql protocol.');
+  }
+  if (!url.hostname.toLowerCase().endsWith('.neon.tech')) {
+    throw new Error('NEON_TEST_DATABASE_URL must use a Neon database endpoint.');
+  }
+  if (url.hostname.toLowerCase().includes('-pooler')) {
+    throw new Error('NEON_TEST_DATABASE_URL must use the direct Neon endpoint, not -pooler.');
+  }
+  if (['host', 'hostaddr', 'port', 'dbname', 'user', 'password'].some((key) => url.searchParams.has(key))) {
+    throw new Error('NEON_TEST_DATABASE_URL cannot override connection targets or credentials in query parameters.');
+  }
+
+  return url;
+}
+
+async function resetPublicSchema(databaseUrl: string): Promise<void> {
+  const client = postgres(databaseUrl, { max: 1, connect_timeout: 10, prepare: false });
+  try {
+    await client.unsafe('DROP SCHEMA public CASCADE');
+    await client.unsafe('CREATE SCHEMA public');
+  } finally {
+    await client.end({ timeout: 5 });
+  }
+}
+
 export async function createTemporaryDatabase(): Promise<TemporaryDatabase> {
+  if (getTestDatabaseProvider() === 'neon') {
+    const databaseUrl = parseNeonTestBranch(
+      process.env.NEON_TEST_DATABASE_URL,
+      process.env.NEON_TEST_BRANCH_ID,
+      process.env.NEON_PRODUCTION_BRANCH_ID,
+    ).toString();
+    await resetPublicSchema(databaseUrl);
+    let cleaned = false;
+    return {
+      url: databaseUrl,
+      cleanup: async () => {
+        if (cleaned) return;
+        cleaned = true;
+        await resetPublicSchema(databaseUrl);
+      },
+    };
+  }
+
   const adminUrl = parseAdminUrl(process.env.DB_TEST_ADMIN_URL);
   const databaseName = `test_migrations_${randomUUID().replaceAll('-', '')}`;
   const databaseUrl = new URL(adminUrl);

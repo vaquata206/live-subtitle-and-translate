@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { parseAdminUrl } from './helpers/temporary-database';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getTestDatabaseProvider, parseAdminUrl, parseNeonTestBranch } from './helpers/temporary-database';
 
 describe('temporary database connection guard', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('requires an explicit local admin database URL', () => {
     expect(() => parseAdminUrl(undefined)).toThrow('DB_TEST_ADMIN_URL');
   });
@@ -29,5 +33,43 @@ describe('temporary database connection guard', () => {
 
     expect(url.hostname).toBe('[::1]');
     expect(url.pathname).toBe('/test_admin');
+  });
+
+  it('requires an explicit Neon test branch ID', () => {
+    expect(() =>
+      parseNeonTestBranch('postgresql://user:password@ep-example.neon.tech/neondb', undefined, 'br-production'),
+    ).toThrow('NEON_TEST_BRANCH_ID');
+  });
+
+  it('rejects a Neon production branch ID', () => {
+    expect(() =>
+      parseNeonTestBranch('postgresql://user:password@ep-example.neon.tech/neondb', 'br-production', 'br-production'),
+    ).toThrow('cannot be the production branch ID');
+  });
+
+  it('rejects a pooled Neon endpoint', () => {
+    expect(() =>
+      parseNeonTestBranch('postgresql://user:password@ep-example-pooler.neon.tech/neondb', 'br-test', 'br-production'),
+    ).toThrow('direct Neon endpoint');
+  });
+
+  it('accepts a direct Neon test branch endpoint', () => {
+    const url = parseNeonTestBranch(
+      'postgresql://user:password@ep-example.neon.tech/neondb',
+      'br-test',
+      'br-production',
+    );
+
+    expect(url.hostname).toBe('ep-example.neon.tech');
+  });
+
+  it('uses local mode unless Neon is explicit', () => {
+    vi.stubEnv('DB_TEST_PROVIDER', '');
+    expect(getTestDatabaseProvider()).toBe('local');
+  });
+
+  it('rejects an unsupported test database provider', () => {
+    vi.stubEnv('DB_TEST_PROVIDER', 'remote');
+    expect(() => getTestDatabaseProvider()).toThrow('DB_TEST_PROVIDER');
   });
 });
