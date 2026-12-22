@@ -56,7 +56,19 @@ vào handler; handler vẫn kiểm tra permission, entitlement và owner. API c�
 - Token dùng chung là token phiên extension, không phải cookie phiên web hay Google credential. Web và realtime phải kiểm tra token còn hạn, chưa bị thu hồi và thuộc user hợp lệ. Không truyền token trong URL/log; dùng HTTPS/WSS.
 - Share API kiểm tra `publish.live`, `share.pin_link` và quota trước khi tạo share. WebSocket chỉ nhận meeting live thuộc user và có share đang bật; kiểm tra lại cả hai entitlement khi handshake/resume. Thu hồi/hết hạn phiên, thu hồi quyền hoặc kết thúc meeting phải ngắt publisher đang mở; không chỉ kiểm tra một lần lúc kết nối.
 - PIN được server tạo bằng CSPRNG không modulo bias, ví dụ Node.js `crypto.randomInt`, giữ số 0 ở đầu. PIN xác thực theo cặp slug và meeting, không cần duy nhất toàn hệ thống; slug phải unique. Server lưu cả PIN gốc và hash có salt; kiểm tra PIN viewer qua hash. Không log, gửi PIN trong URL, hoặc trả PIN qua metadata/API cho người không phải owner.
-- Theo yêu cầu, PIN gốc được lưu có thể đọc trong DB để owner lấy lại; không tự xóa PIN chỉ vì meeting kết thúc hoặc share bị thu hồi. Việc này làm lộ PIN nếu DB/backup bị đọc trái phép; hash không giảm rủi ro đó. Bảo vệ quyền đọc DB và backup, chỉ trả PIN cho owner đã xác thực qua HTTPS. Thời hạn lưu tối đa và chính sách xóa, kể cả bản sao lưu, chưa được chốt và phải được xác định trước rollout.
+- Theo yêu cầu, PIN gốc được lưu có thể đọc trong DB để owner lấy lại; không tự xóa PIN chỉ vì meeting kết thúc hoặc share bị thu hồi. Việc này làm lộ PIN nếu DB/backup bị đọc trái phép; hash không giảm rủi ro đó. PIN gốc áp dụng cùng bảo vệ DB/backup và quy trình least privilege đang dùng cho dữ liệu ứng dụng thông thường; chỉ trả PIN cho owner đã xác thực qua HTTPS.
+
+### Chính sách PIN và backup PR 10 — đã chốt
+
+- PIN gốc không có thời hạn lưu/xóa riêng và không tự xóa sau khi meeting ended/revoked.
+- Không yêu cầu quy trình xóa hoặc rotate PIN riêng trong backup.
+- Không tạo quyền đọc backup riêng cho PIN; quyền truy cập tuân theo quy trình least privilege hiện có
+  cho CSDL và backup thông thường.
+- Không thêm yêu cầu mã hóa hoặc secret isolation riêng cho PIN; bảo vệ theo chính sách dữ liệu
+  thường của hệ thống.
+- Backup chính dùng `pg_dump --format=custom`.
+- Backup giữ tối đa 7 ngày; sau thời hạn operator xóa theo quy trình backup thông thường.
+- Technical owner chịu trách nhiệm chạy và xác minh restore trên database cô lập.
 - Tạo meeting/share và PIN theo `ownerId + clientMeetingId` trong transaction: retry song song hoặc sau mất response trả cùng meeting/slug/PIN khi share còn live, không âm thầm đổi PIN. Share đã kết thúc hoặc bị thu hồi phải bị từ chối, không kích hoạt lại bằng retry.
 - Không triển khai tính năng đổi PIN. Theo yêu cầu mới, bỏ luồng nhập/khôi phục PIN cũ khỏi extension, web và API tạo share. Share chỉ có hash nhưng thiếu PIN gốc trả `409 share_conflict`, không ghi đè hash hoặc tự tạo PIN thay thế; owner cần bắt đầu cuộc họp mới để chia sẻ. Việc lưu PIN gốc không đồng nghĩa cho phép viewer truy cập sau khi meeting kết thúc.
 - Đây là thay đổi auth, protocol và schema: áp dụng quyết định thay đồng bộ HTTP/auth khi chưa có người dùng ở mục dưới; giữ phiên bản WebSocket theo `MIN_SUPPORTED_PROTOCOL`. Không cho đường chuyển tiếp bỏ qua owner, entitlement, trạng thái share hoặc làm lộ PIN.
@@ -135,12 +147,13 @@ nếu không gửi được `meeting.end`, gọi API stop bằng phiên hiện t
 
 ### Runbook PR 10 và cổng rollout
 
-**ROLLOUT BLOCKED:** chưa chốt thời hạn tối đa/xóa PIN gốc và các bản backup. Không tự xóa PIN
-khi ended/revoked và không được xem việc code/test hoàn tất là phê duyệt triển khai.
+**ROLLOUT BLOCKED:** chính sách PIN/backup đã chốt, nhưng rollback, PostgreSQL integration,
+browser/a11y và kiểm tra vận hành vẫn chưa hoàn tất. Không tự xóa PIN khi ended/revoked và không
+được xem việc code/test hoàn tất là phê duyệt triển khai.
 
-1. Chốt người chịu trách nhiệm, thời hạn lưu/xóa PIN, backup và quy trình restore/xóa bản sao.
-   DB/backup phải mã hóa khi lưu/truyền, tài khoản ứng dụng theo least privilege; chỉ operator
-   được duyệt mới có quyền đọc backup. Không xuất PIN/nội dung/token vào log, issue hoặc fixture.
+1. Technical owner quản lý backup và restore theo chính sách dữ liệu thường. PIN gốc không có
+   thời hạn/xóa riêng; backup giữ tối đa 7 ngày. Không tạo quy trình PIN riêng hoặc xóa PIN trong
+   bản backup. Không xuất PIN/nội dung/token vào log, issue hoặc fixture.
 2. Sao lưu bằng `pg_dump --format=custom --file=<protected-backup-file> <database>` qua cơ chế
    cấp credential an toàn; không đưa secret vào command history. Xác minh restore vào DB cô lập.
 3. Với PostgreSQL local riêng cho test, đặt `DB_TEST_ADMIN_URL` trỏ localhost/loopback, tên DB
