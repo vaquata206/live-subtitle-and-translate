@@ -240,7 +240,7 @@ async function finishSession(sessionId: string | undefined): Promise<string | un
 let sharing: Promise<BackgroundResponses['SHARE_MEETING']> | undefined;
 let signingOut = false;
 
-async function shareMeeting(sessionId: string, legacyPin?: string): Promise<BackgroundResponses['SHARE_MEETING']> {
+async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHARE_MEETING']> {
   const state = await getState();
   if (!isActive(state) || state.sessionId !== sessionId) return { ok: false, error: 'Chỉ chia sẻ phiên đang ghi.' };
   const auth = await loadExtensionAuth();
@@ -270,8 +270,6 @@ async function shareMeeting(sessionId: string, legacyPin?: string): Promise<Back
         title: session.title,
         sourceLanguage: session.sourceLanguage,
         startedAt: session.startedAt,
-        // Recovery input verifies a hash-only share; new PINs are always chosen by the server.
-        ...(legacyPin ? { legacyPin } : {}),
       }),
       credentials: 'omit',
       cache: 'no-store',
@@ -289,15 +287,9 @@ async function shareMeeting(sessionId: string, legacyPin?: string): Promise<Back
     return { ok: false, error: 'Máy chủ trả kết quả chia sẻ không hợp lệ.' };
   }
   if (response.status === 409) {
-    const code = data && typeof data === 'object' && 'error' in data ? data.error : '';
     return {
       ok: false,
-      error:
-        code === 'legacy_pin_required'
-          ? 'Chia sẻ cũ cần PIN gốc. Nhập PIN cũ bên dưới rồi thử lại.'
-          : code === 'invalid_pin'
-            ? 'PIN cũ không đúng. Hãy kiểm tra và thử lại.'
-            : 'Chia sẻ đã kết thúc, bị thu hồi hoặc hết hạn; không thể kích hoạt lại.',
+      error: 'Chia sẻ này không còn khả dụng. Hãy bắt đầu cuộc họp mới để chia sẻ.',
     };
   }
   const parsed = ExtensionShareResponseSchema.safeParse(data);
@@ -397,7 +389,7 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
       return { ok: true };
     case 'SHARE_MEETING':
       if (!sharing) signingOut = false;
-      sharing ??= shareMeeting(msg.sessionId, msg.legacyPin).finally(() => {
+      sharing ??= shareMeeting(msg.sessionId).finally(() => {
         sharing = undefined;
       });
       return sharing;

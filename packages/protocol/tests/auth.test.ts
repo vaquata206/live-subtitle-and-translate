@@ -13,17 +13,16 @@ import {
 } from '../src/auth';
 
 describe('role administration schemas', () => {
-  it('accepts only optional original-PIN recovery, not client-selected PINs', () => {
+  it('rejects client-selected PINs and removed recovery input', () => {
     expect(MeetingShareUpdateSchema.safeParse({}).success).toBe(true);
-    expect(MeetingShareUpdateSchema.safeParse({ legacyPin: '012345' }).success).toBe(true);
-    expect(MeetingShareUpdateSchema.safeParse({ legacyPin: '12345' }).success).toBe(false);
+    expect(MeetingShareUpdateSchema.safeParse({ legacyPin: '012345' }).success).toBe(false);
     expect(MeetingShareUpdateSchema.safeParse({ pin: '123456' }).success).toBe(false);
     expect(PublicMeetingContentRequestSchema.safeParse({ pin: '12345' }).success).toBe(false);
   });
   it('requires a canonical PIN and never returns another bearer token', () => {
     const request = { clientMeetingId: 'local', title: 'Synthetic', sourceLanguage: 'vi', startedAt: 1730000000000 };
     expect(ExtensionShareRequestSchema.safeParse(request).success).toBe(true);
-    expect(ExtensionShareRequestSchema.safeParse({ ...request, legacyPin: '012345' }).success).toBe(true);
+    expect(ExtensionShareRequestSchema.safeParse({ ...request, legacyPin: '012345' }).success).toBe(false);
     expect(ExtensionShareRequestSchema.safeParse({ ...request, pin: '012345' }).success).toBe(false);
     const response = { meetingId: '00000000-0000-4000-8000-000000000001', slug: 'abcdefghijklmnop', pin: '012345' };
     expect(ExtensionShareResponseSchema.safeParse(response).success).toBe(true);

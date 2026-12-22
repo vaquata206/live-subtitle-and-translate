@@ -289,7 +289,6 @@ function Minutes({ minutes, liveText }: { minutes: MeetingMinutes | null; liveTe
 
 function ShareMeeting({ id, canShare }: { id: string; canShare: boolean }) {
   const [pin, setPin] = useState('');
-  const [legacyPin, setLegacyPin] = useState('');
   const [slug, setSlug] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -304,19 +303,11 @@ function ShareMeeting({ id, canShare }: { id: string; canShare: boolean }) {
       const response = await fetch(`/api/meetings/${encodeURIComponent(id)}/share`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(legacyPin ? { legacyPin } : {}),
+        body: JSON.stringify({}),
       });
       if (!response.ok) {
         if (response.status === 409) {
-          const body: unknown = await response.json();
-          const code = body && typeof body === 'object' && 'error' in body ? body.error : '';
-          setError(
-            code === 'legacy_pin_required'
-              ? 'Chia sẻ cũ cần PIN gốc. Hãy nhập PIN cũ rồi thử lại.'
-              : code === 'invalid_pin'
-                ? 'PIN cũ không đúng.'
-                : 'Chia sẻ đã kết thúc, bị thu hồi hoặc hết hạn; không thể kích hoạt lại.',
-          );
+          setError('Chia sẻ này không còn khả dụng. Hãy bắt đầu cuộc họp mới để chia sẻ.');
           return;
         }
         setError(
@@ -331,10 +322,8 @@ function ShareMeeting({ id, canShare }: { id: string; canShare: boolean }) {
         setError('Máy chủ trả kết quả chia sẻ không hợp lệ.');
         return;
       }
-      // Display only the canonical server PIN; recovery input never selects a new PIN.
       setSlug(result.data.slug);
       setPin(result.data.pin);
-      setLegacyPin('');
     } catch {
       setError('Không thể kết nối để tạo liên kết. Hãy thử lại.');
     } finally {
@@ -349,18 +338,6 @@ function ShareMeeting({ id, canShare }: { id: string; canShare: boolean }) {
         <>
           <p>Máy chủ tạo mã PIN. Gửi mã cùng liên kết cho người xem; không thể đổi mã PIN.</p>
           <form onSubmit={(event) => void submit(event)}>
-            <label htmlFor="meeting-share-pin">PIN cũ (chỉ nhập khi khôi phục chia sẻ cũ)</label>
-            <input
-              id="meeting-share-pin"
-              type="password"
-              inputMode="numeric"
-              autoComplete="off"
-              pattern="[0-9]{6,12}"
-              minLength={6}
-              maxLength={12}
-              value={legacyPin}
-              onChange={(event) => setLegacyPin(event.target.value)}
-            />
             <button type="submit" disabled={busy}>
               {busy ? 'Đang tạo…' : 'Tạo hoặc lấy lại chia sẻ'}
             </button>

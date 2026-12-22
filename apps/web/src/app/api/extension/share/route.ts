@@ -63,7 +63,7 @@ export const POST = withExtensionAuth(async (request: NextRequest, { actor, db }
           .returning({ id: schema.meetings.id, status: schema.meetings.status });
       }
       if (!meeting) throw new Error('meeting_creation_failed');
-      return getOrCreateShare(tx, meeting.id, body.data.legacyPin);
+      return getOrCreateShare(tx, meeting.id);
     });
     return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {

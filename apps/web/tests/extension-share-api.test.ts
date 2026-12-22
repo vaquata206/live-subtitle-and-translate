@@ -25,7 +25,7 @@ import { POST } from '../src/app/api/extension/share/route';
 import { PUT } from '../src/app/api/meetings/[id]/share/route';
 import { hashSharePin } from '../src/lib/shares/pin';
 
-function request() {
+function request(extra: Record<string, unknown> = {}) {
   return new NextRequest('http://localhost:3000/api/extension/share', {
     method: 'POST',
     headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
@@ -34,20 +34,7 @@ function request() {
       title: 'Synthetic meeting',
       sourceLanguage: 'vi',
       startedAt: 1730000000000,
-    }),
-  });
-}
-
-function legacyRequest(pin: string) {
-  return new NextRequest('http://localhost:3000/api/extension/share', {
-    method: 'POST',
-    headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      clientMeetingId: 'local-123',
-      title: 'Synthetic meeting',
-      sourceLanguage: 'vi',
-      startedAt: 1730000000000,
-      legacyPin: pin,
+      ...extra,
     }),
   });
 }
@@ -177,74 +164,33 @@ describe('extension share authorization', () => {
     expect(inserted).toEqual([]);
   });
 
-  it('restores a legacy PIN only after verifying the existing hash', async () => {
-    mocks.resolveEffectiveUserEntitlements.mockResolvedValue(
-      resolveEntitlements({
-        code: 'test',
-        features: { 'publish.live': true, 'share.pin_link': true, 'meetings.live_concurrent': 2 },
-      }),
-    );
+  it('rejects removed recovery input at both endpoints before accessing shares', async () => {
     const meetingId = '00000000-0000-4000-8000-000000000001';
-    const pinHash = await hashSharePin('123456');
-    const rows = [
-      [{ id: 'user-id' }],
-      [{ id: meetingId, status: 'live' }],
-      [{ slug: 'abcdefghijklmnop', pinHash, pinPlain: null, enabled: true }],
-    ];
-    const updates: Record<string, unknown>[] = [];
-    const tx = {
-      select: () => {
-        const row = rows.shift() ?? [];
-        const query = {
-          from: () => query,
-          where: () => query,
-          for: () => query,
-          limit: () => Promise.resolve(row),
-        };
-        return query;
-      },
-      insert: () => ({ values: async () => undefined }),
-      update: () => ({
-        set: (value: Record<string, unknown>) => {
-          updates.push(value);
-          return { where: async () => undefined };
-        },
+    const extensionResponse = await POST(request({ legacyPin: '123456' }));
+    const webResponse = await PUT(
+      new NextRequest(`http://localhost/api/meetings/${meetingId}/share`, {
+        method: 'PUT',
+        body: JSON.stringify({ legacyPin: '123456' }),
       }),
-    };
-    mocks.transaction.mockImplementation(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx));
-
-    expect((await POST(legacyRequest('123456'))).status).toBe(200);
-    expect(updates).toEqual([{ pinPlain: '123456' }]);
-
-    const wrongRows = [
-      [{ id: 'user-id' }],
-      [{ id: meetingId, status: 'live' }],
-      [{ slug: 'abcdefghijklmnop', pinHash, pinPlain: null, enabled: true }],
-    ];
-    tx.select = () => {
-      const row = wrongRows.shift() ?? [];
-      const query = {
-        from: () => query,
-        where: () => query,
-        for: () => query,
-        limit: () => Promise.resolve(row),
-      };
-      return query;
-    };
-    expect((await POST(legacyRequest('654321'))).status).toBe(409);
+      { params: Promise.resolve({ id: meetingId }) },
+    );
+    for (const response of [extensionResponse, webResponse]) {
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'invalid_input' });
+    }
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.select).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['missing recovery', 'live', true, null, null, undefined, 'legacy_pin_required'],
-    ['wrong recovery', 'live', true, null, null, '654321', 'invalid_pin'],
-    ['wrong recovery after restoration', 'live', true, '123456', null, '654321', 'invalid_pin'],
-    ['revoked', 'live', false, '123456', null, undefined, 'share_conflict'],
-    ['expired', 'live', true, '123456', new Date(1), undefined, 'share_conflict'],
-    ['ended', 'ended', true, '123456', null, undefined, 'meeting_ended'],
-    ['inconsistent stored PIN', 'live', true, '654321', null, undefined, 'share_conflict'],
+    ['hash-only', 'live', true, null, null, 'share_conflict'],
+    ['revoked', 'live', false, '123456', null, 'share_conflict'],
+    ['expired', 'live', true, '123456', new Date(1), 'share_conflict'],
+    ['ended', 'ended', true, '123456', null, 'meeting_ended'],
+    ['inconsistent stored PIN', 'live', true, '654321', null, 'share_conflict'],
   ])(
     'does not rotate or revive a %s share from either endpoint',
-    async (_label, status, enabled, pinPlain, expiresAt, legacyPin, error) => {
+    async (_label, status, enabled, pinPlain, expiresAt, error) => {
       const meetingId = '00000000-0000-4000-8000-000000000001';
       const pinHash = await hashSharePin('123456');
       const write = vi.fn();
@@ -263,11 +209,11 @@ describe('extension share authorization', () => {
         mocks.select.mockReturnValue(makeQuery([{ id: meetingId, ownerId: 'user-id' }]));
         const response =
           endpoint === 'extension'
-            ? await POST(legacyPin ? legacyRequest(legacyPin) : request())
+            ? await POST(request())
             : await PUT(
                 new NextRequest(`http://localhost/api/meetings/${meetingId}/share`, {
                   method: 'PUT',
-                  body: JSON.stringify(legacyPin ? { legacyPin } : {}),
+                  body: JSON.stringify({}),
                 }),
                 { params: Promise.resolve({ id: meetingId }) },
               );

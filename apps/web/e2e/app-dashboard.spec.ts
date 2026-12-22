@@ -107,6 +107,9 @@ test.describe('PR7 app dashboard and shell', () => {
 
     await page.goto('/app/meetings');
     await page.getByRole('link', { name: 'Synthetic PR7 admin meeting' }).click();
+    const shareSection = page.getByRole('region', { name: 'Chia sẻ cuộc họp' });
+    await expect(shareSection).toBeVisible();
+    await expect(shareSection.locator('input')).toHaveCount(0);
     const liveId = page.url().split('/').pop();
     const created = page.waitForResponse(
       (response) => response.url().endsWith(`/api/meetings/${liveId}/share`) && response.request().method() === 'PUT',
@@ -130,7 +133,7 @@ test.describe('PR7 app dashboard and shell', () => {
     expect(retry.status()).toBe(200);
     expect(await retry.json()).toEqual(canonical);
     expect((await page.request.put(`/api/meetings/${liveId}/share`, { data: { legacyPin: wrongPin } })).status()).toBe(
-      409,
+      400,
     );
     expect((await page.request.put(`/api/meetings/${liveId}/share`, { data: { pin: wrongPin } })).status()).toBe(400);
   });

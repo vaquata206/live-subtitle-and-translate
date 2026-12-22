@@ -171,11 +171,15 @@ describe('explicit sharing service worker flow', () => {
     },
   );
 
-  it('recovers only with explicitly supplied original PIN, and never puts it in the URL', async () => {
-    await request({ type: 'SHARE_MEETING', sessionId: session.id, legacyPin: '012345' });
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ legacyPin: '012345' });
+  it('requests a server-managed share without submitting PIN input', async () => {
+    await request({ type: 'SHARE_MEETING', sessionId: session.id });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      clientMeetingId: session.id,
+      title: session.title,
+      sourceLanguage: session.sourceLanguage,
+      startedAt: session.startedAt,
+    });
     expect(String(fetchMock.mock.calls[0][0])).not.toContain('012345');
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).not.toHaveProperty('pin');
   });
 
   it('reports network/realtime failures and can retry without stopping capture', async () => {

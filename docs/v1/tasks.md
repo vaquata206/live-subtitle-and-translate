@@ -12,6 +12,8 @@ Trạng thái dưới đây chỉ áp dụng cho phạm vi chia sẻ realtime, k
 | Đăng nhập extension, ingest và lịch sử owner (PR 5/9)       | Nền tảng đã có                      | Đã có OAuth/token phiên chung, ingest và API owner; replay/SSE còn thuộc PR 11.                                                            |
 | Thiết kế chuyển tiếp API/auth và kế hoạch rollout           | Đã duyệt thiết kế                   | Chưa có người dùng: thay đồng bộ HTTP/auth mới, giữ WS wire 1/2; không giữ publisher token cũ. Runbook/rollback trong decisions.           |
 | Chia sẻ và PIN phía server (PR 10)                          | Đã triển khai code — chờ nghiệm thu | Server PIN bất biến, token phiên chung, consent/revocation và regression tests; cần chạy PostgreSQL integration/a11y và qua cổng vận hành. |
+| Tạm dừng/tiếp tục chia sẻ cùng meeting (PR 10a)             | Đã chốt nghiệp vụ — chưa triển khai | Tách trạng thái chia sẻ khỏi meeting ended và share revoked; giữ meeting/link/PIN, không gửi bù nội dung lúc dừng.                         |
+| Trạng thái và bố cục màn hình Chia sẻ extension (PR 10b)    | Đã lập kế hoạch — chưa triển khai   | Ẩn nút tạo share khi đang chia sẻ, thêm dừng/tiếp tục; QR phía trên, URL/PIN xuống dòng ở panel hẹp.                                       |
 | Replay và viewer SSE (PR 5/11)                              | Chưa hoàn tất                       | Viewer hiện chỉ nhận snapshot, chưa có event log replay đầy đủ/SSE.                                                                        |
 | Chính sách vận hành trước rollout                           | ROLLOUT BLOCKED                     | Chưa chốt thời hạn/xóa PIN và backup; đã duyệt kiểm tra publisher mỗi 5 giây + trước event, fail closed. Replay thuộc PR 11.               |
 
@@ -217,20 +219,77 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - Server là nơi quyết định quyền; các nhánh denied không tạo share, không mở publisher và không gửi transcript ra web. Phiên ghi âm cục bộ vẫn tiếp tục.
 - Khi được phép, server tạo/định danh meeting, tạo PIN CSPRNG 6–12 chữ số, lưu PIN gốc cùng hash có salt và trả link/PIN cho owner. Retry cùng `clientMeetingId` kể cả đồng thời hoặc mất response trả cùng meeting/slug/PIN khi share vẫn live; không kích hoạt lại share ended/thu hồi.
 - Giới hạn đọc PIN gốc cho owner đã xác thực; không đưa PIN/token vào log, URL hoặc metadata công khai. Giữ PIN gốc cả sau khi share kết thúc/thu hồi; xác định bảo vệ DB/backup và thời hạn lưu/xóa tối đa trước rollout. Không triển khai đổi PIN.
-- Migration additive; theo quyết định đã duyệt khi chưa có người dùng, cập nhật web/realtime/extension đồng bộ sang HTTP/auth mới, không hỗ trợ publisher token cũ. WebSocket vẫn nhận wire 1/2 theo `MIN_SUPPORTED_PROTOCOL`. Share cũ chỉ có hash phải được owner cung cấp `legacyPin` đúng trước khi lưu PIN gốc; không đổi PIN/nới quyền. Không sửa migration đã áp dụng.
+- Migration additive; theo quyết định đã duyệt khi chưa có người dùng, cập nhật web/realtime/extension đồng bộ sang HTTP/auth mới, không hỗ trợ publisher token cũ. WebSocket vẫn nhận wire 1/2 theo `MIN_SUPPORTED_PROTOCOL`. Không có luồng khôi phục PIN cũ; request chứa `legacyPin` bị từ chối. Share chỉ có hash nhưng thiếu PIN gốc trả conflict, không đổi PIN/nới quyền. Không sửa migration đã áp dụng.
 - Xử lý endpoint web hiện có thể ghi đè `pinHash`: bảo đảm PIN gốc và hash nhất quán, không âm thầm đổi PIN; thiết kế tương thích và kế hoạch rollout/rollback trước khi thay đổi hành vi.
 - Chỉ gửi segment phát sinh sau khi server chấp nhận chia sẻ; không đồng bộ ngược transcript đã có trước đó trong phiên.
 - Lỗi tạo share/kết nối được hiển thị rõ và có thể thử lại mà không tạo meeting/share trùng.
 
-**Test bắt buộc:** chưa đăng nhập, thiếu từng entitlement, token hết hạn/thu hồi và kết nối đang mở, cross-owner, share không live, server lỗi, PIN server tạo và trả lại nhất quán khi retry/đồng thời, PIN sai và không rò qua log/metadata, khôi phục PIN cũ đúng/sai và chỉ owner, không đổi PIN/không lệch hash qua các endpoint, tương thích client/share cũ, capture không tự publish, stop capture và không gửi content trước khi cấp quyền.
+**Test bắt buộc:** chưa đăng nhập, thiếu từng entitlement, token hết hạn/thu hồi và kết nối đang mở, cross-owner, share không live, server lỗi, PIN server tạo và trả lại nhất quán khi retry/đồng thời, PIN viewer sai và không rò qua log/metadata, từ chối input khôi phục PIN cũ và share hash-only mà không ghi đè dữ liệu, không đổi PIN/không lệch hash qua các endpoint, tương thích wire 1/2, capture không tự publish, stop capture và không gửi content trước khi cấp quyền.
 
 **Dự kiến chạm:** `apps/extension/src/sidepanel/`, `apps/extension/src/background/`, `apps/extension/src/background/publisher.ts`, `apps/web/src/app/api/meetings/`, `apps/realtime/src/`, `packages/protocol/src/` và tests.
 
 **Quay lại:** tắt nút/endpoint share mới; capture local tiếp tục hoạt động và không tự bật lại publisher.
 
+## PR 10a — Tạm dừng và tiếp tục chia sẻ, giữ nguyên meeting
+
+**Phụ thuộc:** PR 10 và publisher/persistence realtime. Đây là task mới, không coi pause/resume đã có trong PR 10.
+
+**Mục tiêu:** thêm điều khiển dừng/tiếp tục chia sẻ độc lập với capture; bật/tắt nhiều lần vẫn là một meeting, cùng link và PIN.
+
+**Nghiệp vụ đã chốt:**
+
+- **Dừng chia sẻ** là tạm dừng publish, không dừng capture local, không đặt meeting thành `ended`, không thu hồi share.
+- **Tiếp tục chia sẻ** chỉ do owner chủ động yêu cầu, giữ `ownerId + clientMeetingId`, meeting ID, slug và PIN. Pause/resume không tạo meeting mới, không tăng số meeting thống kê; meeting paused vẫn live và vẫn chiếm một slot `meetings.live_concurrent` theo cách đếm hiện tại.
+- Viewer được giữ/xem lại nội dung đã chia sẻ trước khi pause, nhưng không nhận nội dung mới. Khi resume, viewer nhận tiếp mà không nhập lại PIN hoặc reload nếu quyền xem còn hợp lệ.
+- Không gửi bù nội dung phát sinh trong lúc paused. Mỗi lần resume thiết lập mốc consent mới; segment bắt đầu trước mốc này nhưng finalize muộn và bản dịch/nội dung phụ thuộc không được gửi lọt.
+- Dừng capture, đóng tab đang capture hoặc đăng xuất vẫn đi qua luồng kết thúc meeting thật hiện có; không chuyển ngầm các thao tác này thành pause. Meeting ended, share revoked/hết hạn hoặc mất quyền không được resume.
+
+**Các bước thực hiện:**
+
+1. **10a.1 — Hợp đồng và lưu trạng thái:** bổ sung schema dùng chung trong `@lst/protocol` cho trạng thái/lệnh pause/resume và lifecycle event. Trạng thái chia sẻ `active/paused` là dữ liệu bền vững riêng, không dùng `meeting.status=ended` hoặc `share.enabled=false` để biểu diễn pause. Có revision/epoch để phân biệt request, publisher và event cũ. Nếu cần schema DB, sinh migration additive, kiểm thử nâng cấp và giữ nguyên trạng thái/dữ liệu share hiện có; không sửa migration đã áp dụng.
+2. **10a.2 — API điều khiển:** tái sử dụng authentication middleware, validate bằng zod, chỉ owner được điều khiển. Start/resume kiểm tra cả `publish.live` và `share.pin_link`; pause là thao tác cleanup đã xác thực/kiểm tra owner, không bắt owner phải còn entitlement mới được dừng. Các thao tác idempotent; request cũ không được đảo ngược lần chuyển trạng thái mới hơn. Có cách đọc trạng thái chuẩn để extension khôi phục UI. API create/retry không tự resume một meeting đang paused.
+3. **10a.3 — Realtime và ranh giới dữ liệu:** chặn publish ở server khi paused, kể cả interim và event đang xếp hàng. Chuyển trạng thái và ghi event dùng cùng thứ tự khóa/transaction; sau xác nhận pause, không commit nội dung từ publisher/revision cũ. Resume giữ sequence đã commit, không reuse sequence cho nội dung khác. Lưu chuyển trạng thái có ID/revision và thời gian server để PR 11 phát/replay thông báo mà không bỏ sót hoặc ghi log trùng.
+4. **10a.4 — Lifecycle và lỗi:** giữ nguyên luồng `meeting.end` và fallback kết thúc hiện tại. Không đổi ngữ nghĩa endpoint `/api/extension/share/stop` đang được stop capture/logout dùng thành pause; dùng lệnh/endpoint riêng hoặc version rõ ràng. Khi DB lỗi, fail closed; mất response phải đọc lại/retry idempotent, không báo đã pause/resume thành công khi chưa xác nhận. Mất socket không tự được xem là owner đã pause.
+
+**Test bắt buộc:** owner/cross-owner, chưa đăng nhập, thiếu từng entitlement khi resume, owner vẫn dừng được khi quyền publish vừa bị thu hồi; pause/resume lặp lại và song song, stale request/revision, nhiều publisher và queued/in-flight event; DB lỗi/timeout/mất response; không phát nội dung paused hoặc backfill khi resume; cùng meeting/slug/PIN và đúng số meeting/quota sau nhiều lần bật/tắt; ended/revoked/expired không bị hồi sinh; stop capture/logout khi paused vẫn kết thúc được meeting; upgrade migration và kiểm thử transaction trên PostgreSQL test.
+
+**Dự kiến chạm:** `packages/protocol`, `packages/db` nếu cần migration additive, API extension/share ở web, `apps/realtime`, logic publisher/background extension và tests. Không đổi auth, billing hoặc giá trị entitlement; không thêm service/broker.
+
+**Quay lại:** ngừng đường pause/resume và publisher trước khi quay về service cũ không hiểu trạng thái paused; giữ schema/dữ liệu mới. Không để bản cũ nhận publish chỉ vì meeting vẫn live/share vẫn enabled.
+
+## PR 10b — UX màn hình Chia sẻ extension và panel hẹp
+
+**Phụ thuộc:** PR 10a cho trạng thái và điều khiển thực; phần bố cục có thể làm độc lập trước. Không phát hành nút dừng trước khi backend thực sự chặn publish.
+
+**Mục tiêu:** hiển thị đúng hành động theo trạng thái, thêm dừng/tiếp tục và luôn đọc được URL/PIN dưới QR.
+
+**Chấp nhận được khi:**
+
+| Trạng thái                          | Hành động trên màn hình                                                                |
+| ----------------------------------- | -------------------------------------------------------------------------------------- |
+| Chưa chia sẻ                        | Hiện **Chia sẻ cuộc họp**, chỉ dùng được khi capture đang hoạt động                    |
+| Đang tạo/kết nối                    | Hiện tiến trình, khóa thao tác lặp; không cho tạo share thứ hai                        |
+| Đang chia sẻ                        | Ẩn **Chia sẻ cuộc họp**, hiện **Dừng chia sẻ**, giữ QR/link/PIN                        |
+| Đang dừng                           | Khóa thao tác và thông báo đang xác nhận; chưa báo đã dừng thành công                  |
+| Đã tạm dừng                         | Hiện **Tiếp tục chia sẻ**, giữ nguyên QR/link/PIN và thông báo đang tạm dừng           |
+| Mất kết nối/lỗi                     | Hiện lỗi và thao tác thử lại phù hợp; không coi mất mạng là pause hoặc tạo meeting mới |
+| Meeting đã kết thúc/không còn quyền | Không cho tiếp tục; hướng dẫn phù hợp, không bật lại share đã revoked/expired          |
+
+- Trạng thái lấy từ background kết hợp dữ liệu server, không dựa riêng vào DOM hoặc `hasPublisher()`. Đóng/mở panel, đổi tab nội bộ hoặc service worker khởi động lại không hiện nhầm nút tạo share cho meeting đang chia sẻ. Đọc trạng thái không tự mở publisher hay tạo share.
+- Pause chặn forwarding local ngay khi thao tác bắt đầu; chỉ hiển thị paused đã xác nhận sau khi server commit. Nếu không xác nhận được, giữ local không gửi và hiển thị lỗi/trạng thái cần đối soát; không tự nối lại hoặc gửi nội dung tích lũy.
+- Thứ tự bố cục cố định theo chiều dọc: **QR → đường dẫn chia sẻ → mã PIN**. Thay input URL một dòng nếu cần để URL đầy đủ được xuống dòng; không ellipsis, cắt nội dung hoặc bắt cuộn ngang để đọc.
+- Kiểm tra panel rộng **280, 320, 360 và 600 px**, URL dài và PIN tối đa 12 chữ số: không tràn ngang, không che nội dung/nút; QR giữ tỷ lệ vuông, thao tác sao chép URL vẫn giữ nguyên giá trị.
+- Nút và nội dung có nhãn, keyboard/focus rõ; trạng thái được thông báo phù hợp với screen reader. Không đưa PIN vào QR/URL hoặc log; QR chỉ mã hóa đường dẫn viewer.
+
+**Test bắt buộc:** state/action matrix, ẩn nút khi đang share, chống double-click; pause/resume thành công/lỗi và mất response; khôi phục hiển thị khi mở lại panel; không dừng capture khi pause; giữ link/PIN; browser kiểm tra bố cục đủ các width bằng phép đo overflow và đọc được toàn bộ URL, copy đúng URL, keyboard và axe.
+
+**Dự kiến chạm:** `apps/extension/src/sidepanel/{index.html,main.ts,styles.css}`, `src/lib/messages.ts`, background/store/publisher và tests; README luồng chia sẻ.
+
+**Quay lại:** tắt UI pause/resume đồng bộ với backend; giữ capture local. Không tự chuyển paused thành active khi rollback.
+
 ## PR 11 — PIN viewer chỉ truy cập khi live
 
-**Phụ thuộc:** PR 10 và viewer/share API hiện có.
+**Phụ thuộc:** PR 10, PR 10a (trạng thái/lifecycle) và viewer/share API hiện có. Nghiệm thu end-to-end cùng UI PR 10b.
 
 **Mục tiêu:** bảo đảm link + PIN chỉ cho người xem không đăng nhập truy cập cuộc họp đang live; phát nội dung mới qua SSE; kết thúc phiên thì thu hồi quyền xem công khai. Chủ cuộc họp vẫn xem lịch sử riêng trong `/app/meetings` theo retention.
 
@@ -244,9 +303,13 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - Kiểm tra trạng thái/phiên/quyền từ DB định kỳ và trước khi phát nội dung để phát hiện meeting/share bị kết thúc hoặc thu hồi bởi API web, kể cả khi không có event mới; chốt khoảng thu hồi tối đa trước rollout. Lỗi kiểm tra phải ngừng cấp nội dung.
 - Server từ chối trước khi trả metadata/content nếu PIN sai, share không hợp lệ, entitlement không còn hợp lệ hoặc meeting đã ended; không dựa vào trạng thái UI phía client.
 - Viewer đang mở bị ngắt hoặc không nhận thêm nội dung khi meeting kết thúc; reload/reconnect sau khi ended cũng bị từ chối, kể cả share cũ có cờ cho phép xem transcript sau họp.
+- **Bổ sung theo PR 10a/10b:** phân biệt meeting live đang chia sẻ, live nhưng paused, và ended/revoked/expired. Khi paused và quyền/PIN còn hợp lệ, viewer giữ snapshot đã nhận và người mở/reload link vẫn xem được snapshot trước pause; không nhận hoặc replay nội dung local phát sinh trong lúc paused.
+- Viewer hiển thị thông báo và dòng log nghiệp vụ có thời gian cho **Chia sẻ đã tạm dừng/đóng**, **Chia sẻ đã tiếp tục**, **Cuộc họp đã kết thúc**. Chỉ dùng trạng thái ended khi meeting thực sự kết thúc, không đổi meeting thành ended để thể hiện pause. Đây là log trên UI, không ghi nội dung/PIN/token vào console hoặc log server.
+- SSE khi paused vẫn nhận được lifecycle/control event (hoặc reconnect an toàn vào chế độ chỉ-control). Resume phải thông báo và tiếp tục nhận dữ liệu mới tự động, không reload/nhập lại PIN nếu grant vẫn hợp lệ; grant hết hạn phải được gia hạn/xác thực theo luồng quyền xem, không bỏ qua kiểm tra. Không phát lại transcript cục bộ thuộc khoảng pause.
+- Lifecycle event và content dùng thứ tự/revision bền vững, nhận snapshot/replay không mất hoặc nhân đôi dòng log. Thay đổi pause/resume từ API web phải đến được viewer cả khi không có event transcript; giữ cơ chế một process, kiểm tra DB định kỳ/trước phát và fail closed.
 - Trang chi tiết riêng của owner tiếp tục tuân theo permission và `history.retention_days`; thay đổi này chỉ giới hạn public viewer.
 
-**Test bắt buộc:** PIN đúng/sai, meeting live/ended, entitlement thu hồi, link/PIN bị từ chối sau khi kết thúc, nhiều viewer nhận event trên một process không reload, snapshot/stream race không mất hoặc trùng event, lỗi phát event và subscriber chậm, restart/reconnect/replay hoặc snapshot fallback, viewer đang mở khi stop, không rò content qua lỗi/metadata/API, retention của owner không đổi.
+**Test bắt buộc:** PIN đúng/sai, meeting live/paused/ended, entitlement thu hồi, link/PIN bị từ chối sau khi kết thúc, nhiều viewer nhận event trên một process không reload, snapshot/stream race không mất hoặc trùng event, lỗi phát event và subscriber chậm, restart/reconnect/replay hoặc snapshot fallback, viewer đang mở khi stop, không rò content qua lỗi/metadata/API, retention của owner không đổi. Thêm chuỗi nhiều lần share → pause → resume → end: giữ snapshot khi paused, mở/reload link khi paused, nhận thông báo/log đúng thứ tự không trùng, không có nội dung thuộc khoảng pause, resume không reload và grant hết hạn/thu hồi không được bypass.
 
 **Dự kiến chạm:** `apps/web/src/app/m/[slug]/`, `apps/web/src/app/api/public/meetings/`, `apps/realtime/src/`, protocol/tests/e2e.
 
@@ -261,4 +324,4 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - PR 5 ingest qua WebSocket `/v1/publish`; event có sequence bền vững trong PostgreSQL và ACK sau commit. PR 10 dùng chung token phiên extension cho web/realtime và thực thi kiểm tra quyền phía server.
 - PR 6 cần PR 5; units và kỳ báo cáo được định nghĩa trong `usage-metrics.md`.
 - PR 7/8 chỉ hiển thị trạng thái mà API server thực sự hỗ trợ.
-- PR 9 → PR 10 → PR 11 theo thứ tự; PR 10 phụ thuộc publisher/persistence, PR 11 thêm SSE live và chỉ giới hạn quyền public viewer, không thay đổi lịch sử owner.
+- Thứ tự phần mở rộng: **PR 9 → PR 10 → PR 10a → PR 10b → nghiệm thu PR 11**. Bố cục QR/URL/PIN của PR 10b có thể làm song song PR 10a; PR 11 có thể phát triển sau khi chốt hợp đồng PR 10a. Chỉ coi đầy đủ yêu cầu dừng/tiếp tục khi extension, API/realtime và viewer cùng vượt E2E; PR 11 không thay đổi lịch sử owner.

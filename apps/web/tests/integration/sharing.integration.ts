@@ -35,7 +35,7 @@ import { POST } from '../../src/app/api/extension/share/route';
 import { PUT } from '../../src/app/api/meetings/[id]/share/route';
 import { hashSharePin, verifySharePin } from '../../src/lib/shares/pin';
 
-function share(clientMeetingId: string, legacyPin?: string) {
+function share(clientMeetingId: string) {
   return POST(
     new NextRequest('http://localhost/api/extension/share', {
       method: 'POST',
@@ -45,7 +45,6 @@ function share(clientMeetingId: string, legacyPin?: string) {
         title: 'Synthetic',
         sourceLanguage: 'en',
         startedAt: Date.now(),
-        legacyPin,
       }),
     }),
   );
@@ -112,16 +111,14 @@ describe('sharing transactions (local PostgreSQL)', () => {
     expect(await mixed[0].json()).toEqual(await mixed[1].json());
   });
 
-  it('rolls back a newly created meeting on invalid recovery and enforces quota under concurrency', async () => {
-    expect((await share('rollback', '123456')).status).toBe(409);
-    expect(await db.select().from(schema.meetings).where(eq(schema.meetings.ownerId, state.userId))).toEqual([]);
+  it('enforces quota under concurrency', async () => {
     state.quota = 1;
     const responses = await Promise.all([share('first'), share('second')]);
     expect(responses.map((response) => response.status).sort()).toEqual([200, 403]);
     expect(await db.select().from(schema.meetings).where(eq(schema.meetings.ownerId, state.userId))).toHaveLength(1);
   });
 
-  it('recovers a hash-only share without changing its hash and denies another owner', async () => {
+  it('rejects a hash-only share without changing it and denies another owner', async () => {
     const [meeting] = await db
       .insert(schema.meetings)
       .values({
@@ -135,17 +132,16 @@ describe('sharing transactions (local PostgreSQL)', () => {
     const pinHash = await hashSharePin('012345');
     await db.insert(schema.meetingShares).values({ meetingId: meeting.id, slug: randomUUID(), pinHash });
     expect((await share('legacy')).status).toBe(409);
-    expect((await share('legacy', '654321')).status).toBe(409);
-    const responses = await Promise.all([share('legacy', '012345'), share('legacy', '012345')]);
-    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    const responses = await Promise.all([share('legacy'), share('legacy')]);
+    expect(responses.map((response) => response.status)).toEqual([409, 409]);
     const [stored] = await db.select().from(schema.meetingShares).where(eq(schema.meetingShares.meetingId, meeting.id));
-    expect(stored.pinPlain).toBe('012345');
+    expect(stored.pinPlain).toBeNull();
     expect(stored.pinHash).toBe(pinHash);
     state.userId = randomUUID();
     const response = await PUT(
       new NextRequest(`http://localhost/api/meetings/${meeting.id}/share`, {
         method: 'PUT',
-        body: JSON.stringify({ legacyPin: '012345' }),
+        body: JSON.stringify({}),
       }),
       { params: Promise.resolve({ id: meeting.id }) },
     );

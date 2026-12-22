@@ -101,16 +101,6 @@
         <p class="muted">Tạo liên kết để người khác xem phụ đề trực tiếp. Máy chủ sẽ xác nhận quyền chia sẻ.</p>
       </div>
       <button id="shareMeeting" class="btn primary" type="button" disabled>Chia sẻ cuộc họp</button>
-      <label for="legacySharePin">PIN cũ (chỉ nhập khi khôi phục chia sẻ cũ)</label>
-      <input
-        id="legacySharePin"
-        type="password"
-        inputmode="numeric"
-        autocomplete="off"
-        pattern="[0-9]{6,12}"
-        minlength="6"
-        maxlength="12"
-      />
       <p id="shareResult" class="share-result" role="status" aria-live="polite"></p>
       <div id="shareOutput" class="share-output" hidden>
         <canvas id="shareQr" width="180" height="180" role="img" aria-label="Mã QR mở cuộc họp trực tuyến"></canvas>

@@ -46,7 +46,7 @@ export const PUT = withWebAuth(
           .for('update')
           .limit(1);
         if (!current || current.status !== 'live') throw new ShareConflict('meeting_ended');
-        return getOrCreateShare(tx, meeting.id, body.data.legacyPin, {
+        return getOrCreateShare(tx, meeting.id, {
           expiresAt: body.data.expiresAt ? new Date(body.data.expiresAt) : null,
           allowDownload: body.data.allowDownload,
         });

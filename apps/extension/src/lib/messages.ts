@@ -10,7 +10,7 @@ export type BackgroundRequest =
   | { type: 'GET_SESSION'; sessionId: string }
   | { type: 'DELETE_SESSION'; sessionId: string }
   | { type: 'SIGN_OUT' }
-  | { type: 'SHARE_MEETING'; sessionId: string; legacyPin?: string }
+  | { type: 'SHARE_MEETING'; sessionId: string }
   | { type: 'RENAME_SPEAKER'; sessionId: string; speaker: number; name: string }
   | { type: 'UPDATE_SUMMARY'; sessionId: string; patch: Partial<SummaryState> };
 

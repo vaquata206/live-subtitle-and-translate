@@ -66,11 +66,6 @@ export const ExtensionShareRequestSchema = z
     title: z.string().min(1).max(500),
     sourceLanguage: z.string().min(1).max(35),
     startedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
-    /** Only restores the original PIN of a hash-only share; never sets or rotates a PIN. */
-    legacyPin: z
-      .string()
-      .regex(/^\d{6,12}$/)
-      .optional(),
   })
   .strict();
 
@@ -135,10 +130,6 @@ export const MeetingShareSlugParamsSchema = z.object({
 
 export const MeetingShareUpdateSchema = z
   .object({
-    legacyPin: z
-      .string()
-      .regex(/^\d{6,12}$/)
-      .optional(),
     expiresAt: z.iso.datetime().nullable().optional(),
     allowTranscriptAfter: z.literal(false).default(false),
     allowDownload: z.boolean().default(false),

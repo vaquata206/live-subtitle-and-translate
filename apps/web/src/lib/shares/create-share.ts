@@ -5,7 +5,7 @@ import { hashSharePin, verifySharePin } from './pin';
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export class ShareConflict extends Error {
-  constructor(readonly code: 'meeting_ended' | 'share_conflict' | 'invalid_pin' | 'legacy_pin_required') {
+  constructor(readonly code: 'meeting_ended' | 'share_conflict') {
     super(code);
   }
 }
@@ -17,7 +17,6 @@ export class ShareConflict extends Error {
 export async function getOrCreateShare(
   tx: Transaction,
   meetingId: string,
-  legacyPin?: string,
   options: { expiresAt?: Date | null; allowDownload?: boolean } = {},
 ) {
   const [existing] = await tx
@@ -33,22 +32,21 @@ export async function getOrCreateShare(
     .for('update')
     .limit(1);
   if (existing) {
-    if (!existing.enabled || !existing.pinHash || (existing.expiresAt && existing.expiresAt <= new Date())) {
+    // Hash-only shares cannot return a PIN; never replace it or revive the share on retry.
+    if (
+      !existing.enabled ||
+      !existing.pinHash ||
+      !existing.pinPlain ||
+      (existing.expiresAt && existing.expiresAt <= new Date())
+    ) {
       throw new ShareConflict('share_conflict');
     }
-    // A supplied recovery PIN is always checked, even if an earlier retry already restored it.
-    if (legacyPin && !(await verifySharePin(legacyPin, existing.pinHash))) throw new ShareConflict('invalid_pin');
-    const pin = existing.pinPlain ?? legacyPin;
-    if (!pin) throw new ShareConflict('legacy_pin_required');
+    const pin = existing.pinPlain;
     if (!(await verifySharePin(pin, existing.pinHash))) throw new ShareConflict('share_conflict');
-    if (!existing.pinPlain) {
-      await tx.update(schema.meetingShares).set({ pinPlain: pin }).where(eq(schema.meetingShares.meetingId, meetingId));
-    }
     return { meetingId, slug: existing.slug, pin };
   }
 
-  // Recovery input must not turn into a client-selected PIN for a new share.
-  if (legacyPin || (options.expiresAt && options.expiresAt <= new Date())) throw new ShareConflict('share_conflict');
+  if (options.expiresAt && options.expiresAt <= new Date()) throw new ShareConflict('share_conflict');
   const pin = String(randomInt(1_000_000)).padStart(6, '0');
   const [share] = await tx
     .insert(schema.meetingShares)
