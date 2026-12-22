@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit && corepack pnpm test:e2e:typecheck",
     "lint": "eslint . --ignore-pattern \"playwright-report/**\" --ignore-pattern \"test-results/**\"",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:e2e:install": "playwright install chromium --no-shell",
     "test:e2e": "playwright test",
     "test:e2e:app": "playwright test --config playwright.app.config.ts",

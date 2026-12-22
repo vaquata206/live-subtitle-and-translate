@@ -1,0 +1,1 @@
+ALTER TABLE "meeting_shares" ADD COLUMN "pin_plain" text;

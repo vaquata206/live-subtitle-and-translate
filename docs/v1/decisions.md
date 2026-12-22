@@ -37,6 +37,11 @@ Phương án DB làm catalog có thẩm quyền không được chọn vì tăng
 
 ## Đăng nhập và chia sẻ từ extension — đã chốt nghiệp vụ
 
+Các API yêu cầu đăng nhập dùng middleware bọc route: `withWebAuth` xác thực cookie phiên web và
+`withExtensionAuth` xác thực Bearer token của extension. Middleware truyền actor đã xác thực trực tiếp
+vào handler; handler vẫn kiểm tra permission, entitlement và owner. API công khai, OAuth callback và
+đăng xuất giữ hợp đồng riêng; các trang/server action vẫn tự áp dụng guard phù hợp.
+
 - Tài khoản Google mới được gán subscription Free khi tạo user, trong cùng giao dịch; nếu Free chưa được cấu hình hoặc đã lưu trữ thì không tạo tài khoản. Với user hiện có, chỉ backfill Free nếu chưa từng có subscription; giữ nguyên cả subscription đang hoạt động lẫn lịch sử cũ.
 - Đăng nhập extension dùng Google OAuth với cùng tài khoản web; đăng nhập không bắt buộc cho các tính năng cục bộ.
 - Đăng nhập độc lập với quyền chia sẻ; extension hiển thị thông tin người dùng, gói đang sử dụng và đăng xuất. Extension dùng cùng token phiên để gọi API web và xác thực publisher WebSocket; token tự nó không thay thế kiểm tra quyền chia sẻ phía server.
@@ -54,14 +59,108 @@ Phương án DB làm catalog có thẩm quyền không được chọn vì tăng
 - Theo yêu cầu, PIN gốc được lưu có thể đọc trong DB để owner lấy lại; không tự xóa PIN chỉ vì meeting kết thúc hoặc share bị thu hồi. Việc này làm lộ PIN nếu DB/backup bị đọc trái phép; hash không giảm rủi ro đó. Bảo vệ quyền đọc DB và backup, chỉ trả PIN cho owner đã xác thực qua HTTPS. Thời hạn lưu tối đa và chính sách xóa, kể cả bản sao lưu, chưa được chốt và phải được xác định trước rollout.
 - Tạo meeting/share và PIN theo `ownerId + clientMeetingId` trong transaction: retry song song hoặc sau mất response trả cùng meeting/slug/PIN khi share còn live, không âm thầm đổi PIN. Share đã kết thúc hoặc bị thu hồi phải bị từ chối, không kích hoạt lại bằng retry.
 - Không triển khai tính năng đổi PIN trong phạm vi này. Với share cũ chỉ có hash, không thể khôi phục PIN từ hash: owner cung cấp lại PIN cũ, server xác thực PIN với hash hiện có rồi mới lưu PIN gốc tương ứng; PIN sai bị từ chối, không đổi hash hay kích hoạt lại share. Khi chưa xác thực được PIN cũ, không có PIN gốc để trả lại. Việc lưu PIN gốc không đồng nghĩa cho phép viewer truy cập sau khi meeting kết thúc.
-- Đây là thay đổi auth, protocol và schema: rollout phải xét extension đã cài theo `MIN_SUPPORTED_PROTOCOL`, phiên bản API và kế hoạch quay lại. Không cho đường tương thích bỏ qua owner, entitlement, trạng thái share hoặc làm lộ PIN.
+- Đây là thay đổi auth, protocol và schema: áp dụng quyết định thay đồng bộ HTTP/auth khi chưa có người dùng ở mục dưới; giữ phiên bản WebSocket theo `MIN_SUPPORTED_PROTOCOL`. Không cho đường chuyển tiếp bỏ qua owner, entitlement, trạng thái share hoặc làm lộ PIN.
 
-### Rà soát hợp đồng hiện tại
+### Hợp đồng PR 10 — thay thế đồng bộ khi còn phát triển
 
-- Request và response của `POST /api/extension/share` đều dùng schema `.strict()`: client cũ bắt buộc gửi PIN, và đòi response gồm `meetingId`, `slug`, `token`, `expiresAt`. Extension cũ tự giữ và hiển thị PIN đã gửi; thêm trường PIN vào response hiện tại hoặc bỏ trường token sẽ làm client cũ từ chối response.
-- DB hiện chỉ lưu `pinHash`, không lưu PIN gốc; không có backfill tự động từ hash. Client cũ có thể gửi lại PIN đã lưu, còn client mới cần cách để owner nhập PIN cũ đã biết. Phải kiểm tra owner và các điều kiện được phép trước khi xác thực/lưu; xác thực thành công chỉ khôi phục đúng PIN, không đổi PIN.
-- `PUT /api/meetings/{id}/share` hiện nhận PIN do client gửi và có thể ghi đè hash, nên phải xử lý đường này trong thiết kế tương thích để không làm PIN gốc và hash lệch nhau hoặc lén tạo chức năng đổi PIN. Chưa thay đổi hành vi API hiện tại ở bước tài liệu.
-- **Chưa chốt thiết kế chuyển tiếp:** extension cũ yêu cầu PIN do client tạo và publisher token riêng, trong khi đích mới dùng PIN do server tạo và một token phiên. Cần thiết kế API/version và đường xác thực có thể quay lại, giữ hỗ trợ protocol đang được cam kết, rồi xin duyệt thay đổi auth trước khi code. Không coi việc giữ nguyên endpoint cũ là đủ nếu nó bỏ qua các kiểm tra owner, entitlement hoặc trạng thái share.
+**Đã được duyệt:** dự án chưa có người dùng, nên web, realtime và extension chuyển cùng lúc sang
+hợp đồng mới; không giữ API chọn PIN hoặc publisher token cũ. WebSocket vẫn nhận hai phiên bản
+wire `MIN_SUPPORTED_PROTOCOL=1` và `PROTOCOL_VERSION=2`; điều này không có nghĩa HTTP client cũ
+hay publisher token cũ còn dùng được. Đăng nhập extension không tự tạo share hoặc mở publisher.
+Endpoint cũ `POST /api/auth/extension-token` trả `410 extension_sign_in_required` cho web session
+đã xác thực; không còn issuer ghi token publisher riêng. Bảng legacy được giữ để migration additive.
+
+### Luồng hiện tại của `POST /api/extension/share`
+
+Mã nguồn: [route handler](../../apps/web/src/app/api/extension/share/route.ts),
+[middleware xác thực](../../apps/web/src/lib/auth/api-middleware.ts),
+[schema request/response](../../packages/protocol/src/auth.ts).
+Hai endpoint dùng chung [xử lý PIN](../../apps/web/src/lib/shares/create-share.ts).
+
+1. **Xác thực:** `withExtensionAuth` đọc header Bearer, kiểm tra định dạng rồi gọi
+   `getExtensionSession`. Hàm này đối chiếu hash token trong DB, thời hạn, trạng thái consumed/revoked
+   và thiết bị chưa bị thu hồi. Không hợp lệ trả `401`; handler chỉ nhận actor đã xác thực.
+   Cookie phiên web không thay thế Bearer ở endpoint này.
+2. **Kiểm tra đầu vào và quyền:** body phải đúng `ExtensionShareRequestSchema`, gồm
+   `clientMeetingId`, `title`, `sourceLanguage`, `startedAt` và `legacyPin` tùy chọn (6–12 chữ số).
+   `startedAt` là thời gian epoch mili giây. Body sai trả `400 invalid_input`.
+   Cần cả `publish.live` và `share.pin_link`; đăng nhập thành công không đồng nghĩa được chia sẻ.
+3. **Transaction và retry:** khóa hàng user bằng `FOR UPDATE`, rồi tìm meeting theo
+   `ownerId + clientMeetingId` với khóa meeting. Cả hai endpoint cùng khóa owner trước meeting,
+   kể cả khi dùng client meeting ID khác nhau, để kiểm tra quota trước khi tạo meeting.
+   Meeting live được dùng lại; meeting ended trả `409 meeting_ended`.
+   Quota `meetings.live_concurrent` chỉ được cộng thêm khi cần tạo meeting mới.
+   Lỗi ném trong transaction làm rollback các thay đổi của request.
+4. **Share đã tồn tại:** khóa share; share bị tắt, hết hạn hoặc thiếu hash trả `409 share_conflict`.
+   Nếu có `pinPlain`, xác minh nó khớp hash trước khi dùng lại.
+   Nếu chỉ có hash legacy, owner phải gửi PIN cũ đúng để lưu thêm `pinPlain`;
+   PIN sai trả `409 invalid_pin`, thiếu PIN trả `409 legacy_pin_required`.
+   Mọi `legacyPin` được gửi đều phải khớp hash, kể cả khi đã có PIN gốc.
+   Nhánh này không đổi hash, slug, hạn/quyền download hoặc bật lại share bị tắt.
+5. **Share mới:** server sinh PIN 6 chữ số bằng
+   `randomInt`, giữ số 0 ở đầu. Gửi `legacyPin` cho share mới bị từ chối, không dùng làm PIN mới.
+   Lưu slug ngẫu nhiên, hash có salt và PIN gốc trong cùng transaction với meeting,
+   đặt `enabled=true`, `allowTranscriptAfter=false`.
+6. **Response:** chính xác `{ meetingId, slug, pin }`, không trả hoặc cấp token.
+   Extension dùng trực tiếp token phiên đang giữ để gửi `hello` đến realtime sau response thành công.
+   Response có `Cache-Control: no-store`; không ghi token/PIN vào log.
+7. **Lỗi:** thiếu quyền hoặc vượt quota trả `403 forbidden` kèm feature liên quan.
+   Xung đột nghiệp vụ nêu trên trả `409`. Lỗi transaction ngoài danh sách trả `500 request_failed`,
+   chỉ log thông báo cố định, không log SQL/exception có thể chứa bound values.
+
+`PUT /api/meetings/{id}/share` xác thực cookie bằng `withWebAuth`, chỉ cho owner và meeting live,
+yêu cầu cả hai entitlement, dùng cùng khóa/logic PIN và cùng response. Body `{}` tạo/lấy lại PIN;
+`{legacyPin}` chỉ phục hồi share hash-only. `expiresAt` và `allowDownload` chỉ áp dụng khi tạo mới;
+`allowTranscriptAfter` chỉ nhận `false`. Trường `pin` cũ bị từ chối, không còn thao tác đổi PIN.
+
+**Consent và lỗi ở extension:** chỉ nút chia sẻ mới gọi API và mở publisher; hello không gửi transcript.
+Sau welcome, extension chỉ nhận segment có thời điểm bắt đầu sau mốc chia sẻ; utterance cũ finalize muộn
+và bản dịch của segment chưa chia sẻ đều không được gửi. Lỗi API, WebSocket, ACK hoặc đóng kết nối
+được hiển thị; capture local tiếp tục. Owner bấm chia sẻ lại để lấy cùng PIN và resume từ sequence
+đã commit, không tự backfill nội dung trong thời gian mất kết nối. Stop/logout đóng publisher;
+nếu không gửi được `meeting.end`, gọi API stop bằng phiên hiện tại và cảnh báo khi không xác nhận được.
+
+### Runbook PR 10 và cổng rollout
+
+**ROLLOUT BLOCKED:** chưa chốt thời hạn tối đa/xóa PIN gốc và các bản backup. Không tự xóa PIN
+khi ended/revoked và không được xem việc code/test hoàn tất là phê duyệt triển khai.
+
+1. Chốt người chịu trách nhiệm, thời hạn lưu/xóa PIN, backup và quy trình restore/xóa bản sao.
+   DB/backup phải mã hóa khi lưu/truyền, tài khoản ứng dụng theo least privilege; chỉ operator
+   được duyệt mới có quyền đọc backup. Không xuất PIN/nội dung/token vào log, issue hoặc fixture.
+2. Sao lưu bằng `pg_dump --format=custom --file=<protected-backup-file> <database>` qua cơ chế
+   cấp credential an toàn; không đưa secret vào command history. Xác minh restore vào DB cô lập.
+3. Với PostgreSQL local riêng cho test, đặt `DB_TEST_ADMIN_URL` trỏ localhost/loopback, tên DB
+   bắt đầu bằng `test`. Chạy `corepack pnpm --filter @lst/db test:integration` và
+   `corepack pnpm --filter @lst/web test:integration`. Harness chỉ tạo/xóa database test ngẫu nhiên.
+   Test gồm nâng cấp 0007→0008 bảo toàn hash/slug/revocation, concurrent create/retry/quota,
+   writer web+extension, rollback và phục hồi PIN chỉ owner.
+4. Sau phê duyệt, áp migration đã sinh bằng `corepack pnpm --filter @lst/db db:migrate`.
+   Migration 0008 chỉ thêm `pin_plain` nullable; không backfill từ hash, không sửa migration đã áp dụng.
+5. Dừng publisher cũ; triển khai web, realtime và bản extension mới cùng đợt; chỉ một process realtime.
+   Phiên publisher token cũ phải đăng nhập lại. Kiểm tra owner/entitlement, retry, thu hồi idle/event,
+   stop/logout và capture local. Không truyền token/PIN trên URL; bắt buộc HTTPS/WSS.
+6. Rollback: ngừng endpoint share/publisher trước khi quay code cũ để tránh writer cũ xoay hash,
+   giữ migration/cột/dữ liệu mới, không chạy down migration xóa PIN. Capture local vẫn hoạt động.
+   Chỉ restore backup sau xác minh cô lập và đánh giá dữ liệu phát sinh sau backup.
+
+Integration/a11y cần PostgreSQL local; nếu môi trường thiếu Docker/PostgreSQL thì phải ghi rõ
+chưa chạy, không đánh dấu đã nghiệm thu concurrency/migration hoặc cho phép rollout.
+
+### Kết quả kiểm chứng PR 10 trong môi trường hiện tại
+
+- `corepack pnpm turbo run lint typecheck test`: thành công, 25 tasks; 227 unit tests
+  (web 77, extension 39, realtime 43, protocol 16, core 43, entitlements 7, worker 2).
+- Build web, extension và realtime thành công. Một lần Turbo build cảnh báo link standalone
+  quá dài trên Windows; lần `corepack pnpm --filter @lst/web build` cuối thành công.
+  Chưa kiểm tra image/container hoặc triển khai.
+- Đã bổ sung test PostgreSQL thật cho concurrency, quota, rollback, recovery và migration;
+  hai lệnh `test:integration` dừng ở guard do chưa có `DB_TEST_ADMIN_URL`.
+  Máy không có PostgreSQL chạy và Docker daemon chưa hoạt động; không dùng DB từ xa thay thế.
+- Browser/axe cho chia sẻ đã được cập nhật theo PIN server, retry bất biến và chặn ended,
+  nhưng lệnh `test:e2e:app --grep 'immutable server PINs'` cũng dừng ở cùng guard trước test.
+  Chưa có kết quả browser/a11y để nghiệm thu.
+- Chưa áp migration lên DB thật, chưa deploy; cổng chính sách PIN/backup vẫn **BLOCKED**.
 
 ## Kiến trúc realtime và xem lại cuộc họp — đã chốt
 
@@ -75,7 +174,40 @@ Phương án DB làm catalog có thẩm quyền không được chọn vì tăng
 - PIN chỉ dùng để mở quyền xem qua API web. API xác minh PIN rồi cấp quyền xem ngắn hạn, chỉ đọc, giới hạn theo meeting; không đặt PIN hay access token trong URL/log. Viewer công khai bị ngắt/từ chối khi meeting kết thúc.
 - Chủ cuộc họp được xem lại nội dung đã lưu trong `/app/meetings` sau khi kết thúc, theo permission và `history.retention_days`. Chỉ dữ liệu phát sinh sau khi server chấp nhận chia sẻ mới có trên web; phiên không chia sẻ và transcript phát sinh trước thời điểm chia sẻ vẫn chỉ có ở extension.
 
-**Khoảng cách giữa mã hiện tại và đích V1:** API chia sẻ hiện kiểm tra cả `publish.live` và `share.pin_link`, nhận PIN do extension tạo và cấp token một giờ riêng. Realtime hiện xác thực token đó qua `extension_access_tokens`, còn `openSession` chỉ kiểm tra lại `publish.live`. Đích V1 chuyển sang dùng cùng token phiên extension, tạo/lưu PIN ở server và thực thi các kiểm tra nêu trên. Public viewer hiện trả snapshot qua API, chưa phát SSE; API hiện có thể cho xem meeting đã kết thúc theo cờ share, cần chặn public access khi meeting ended. API `/app/meetings` đã có danh sách/chi tiết/nội dung owner và áp dụng retention.
+**Khoảng cách với đích V1:** luồng PR 10 được mô tả ở trên; vẫn còn cổng vận hành và xác minh PostgreSQL.
+Public viewer hiện trả snapshot qua API, chưa phát SSE; API hiện có thể cho xem meeting đã kết thúc
+theo cờ share, cần chặn public access khi meeting ended. API `/app/meetings` đã có danh sách/chi tiết/nội dung
+owner và áp dụng retention.
+
+### Luồng realtime hiện tại và giới hạn
+
+Mã nguồn: [WebSocket server](../../apps/realtime/src/server.ts) và
+[database adapter](../../apps/realtime/src/persistence.ts).
+SSE/fan-out/replay trong kiến trúc đích bên trên thuộc PR 11, chưa được bổ sung trong PR 10.
+
+1. `/v1/publish` nhận JSON qua WebSocket, validate bằng protocol schema và kiểm tra phiên bản
+   khi nhận `hello`. `authenticate` đối chiếu token phiên extension trong DB; `openSession`
+   kiểm tra quyền, owner, meeting live và share enabled trước khi trả `welcome` cùng `lastSeq`.
+   Không tạo meeting trong realtime; extension phải tạo share qua API web trước.
+2. Token phiên device phải còn hạn, chưa consumed/revoked, thiết bị/user còn hợp lệ. Quyền dùng
+   cùng cờ `AUTH_ROLE_ID_READ_ENABLED` như web, admin baseline và override chưa hết hạn;
+   user/role không hợp lệ bị từ chối. Luôn yêu cầu cả `publish.live` và `share.pin_link`.
+3. Event được xử lý tuần tự theo từng socket. Kiểm tra lại phiên, owner, meeting live,
+   share enabled/chưa hết hạn và entitlement trước event, kể cả duplicate/interim; khi idle
+   kiểm tra mỗi 5 giây. DB lỗi/timeout thì fail closed, không chờ event kế tiếp để thu hồi.
+   Trong transaction, khóa hàng meeting để tuần tự hóa các writer.
+   Sequence đã ghi được bỏ qua; sequence bị hổng làm rollback. Nội dung và `lastSeq` commit cùng nhau,
+   chỉ sau đó mới cập nhật sequence trong bộ nhớ và ACK. Interim không lưu bền và không ACK.
+   Segment đổi offset giây thành mili giây; translation, speaker và summary dùng upsert theo khóa tương ứng.
+4. Denial hoặc lỗi kiểm tra trả lỗi fatal và đóng socket; event đã xếp hàng không được tiếp tục
+   ghi sau khi kết nối bị deny. `meeting.end` được commit, ACK rồi đóng kết nối.
+   Không log payload, token/PIN hoặc raw database error.
+
+**Chưa có:** event log replay 24 giờ và SSE/fan-out. Khoảng 5 giây là lịch kiểm tra idle,
+timeout kiểm tra/lưu là 5 giây; thu hồi idle có thể cần gần 10 giây cộng độ trễ scheduler,
+không phải cam kết thu hồi trong đúng 5 giây. Timeout không hủy được thao tác DB/commit đã
+dispatch; transaction kiểm tra cancellation trước commit, nhưng vẫn cần kiểm chứng cạnh tranh
+trên PostgreSQL thật. Không hỗ trợ publisher token một giờ cũ.
 
 ## Thời hạn xem nội dung cuộc họp — đã chốt trong PR 8
 

@@ -6,14 +6,14 @@ Mỗi mục dưới đây là **một PR độc lập**. Các PR không được
 
 Trạng thái dưới đây chỉ áp dụng cho phạm vi chia sẻ realtime, không khẳng định các PR khác đã được nghiệm thu.
 
-| Công việc                                                   | Trạng thái                 | Ghi chú                                                                                                                    |
-| ----------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Rà soát hợp đồng hiện tại và ghi nhận quyết định PIN/replay | Hoàn tất                   | Đã đối chiếu schema, API và client; kết quả và các điểm chưa chốt ở [decisions.md](./decisions.md). Chưa thay đổi code/DB. |
-| Đăng nhập extension, ingest và lịch sử owner (PR 5/9)       | Một phần                   | Đã có OAuth, WebSocket ingest, persistence và API owner; chưa đáp ứng toàn bộ tiêu chí token chung, quyền và replay.       |
-| Thiết kế chuyển tiếp API/auth và kế hoạch rollout           | Chưa thực hiện — tiếp theo | Giữ hỗ trợ client/protocol cũ, xử lý API ghi đè PIN, rollback và xin duyệt thay đổi auth; không mặc định phá hợp đồng cũ.  |
-| Chia sẻ và PIN phía server (PR 10)                          | Một phần — chưa nghiệm thu | Đã có API share và publisher; server chưa tạo/lưu PIN gốc, chưa dùng chung token như mục tiêu.                             |
-| Replay và viewer SSE (PR 5/11)                              | Chưa hoàn tất              | Viewer hiện chỉ nhận snapshot, chưa có event log replay đầy đủ/SSE.                                                        |
-| Chính sách vận hành trước rollout                           | Chưa chốt                  | Cần quyết định thời hạn/xóa PIN gốc và backup, cách dọn replay 24 giờ và khoảng thu hồi quyền tối đa.                      |
+| Công việc                                                   | Trạng thái                          | Ghi chú                                                                                                                                    |
+| ----------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Rà soát hợp đồng hiện tại và ghi nhận quyết định PIN/replay | Hoàn tất                            | Quyết định và runbook trong [decisions.md](./decisions.md); chưa triển khai DB thật.                                                       |
+| Đăng nhập extension, ingest và lịch sử owner (PR 5/9)       | Nền tảng đã có                      | Đã có OAuth/token phiên chung, ingest và API owner; replay/SSE còn thuộc PR 11.                                                            |
+| Thiết kế chuyển tiếp API/auth và kế hoạch rollout           | Đã duyệt thiết kế                   | Chưa có người dùng: thay đồng bộ HTTP/auth mới, giữ WS wire 1/2; không giữ publisher token cũ. Runbook/rollback trong decisions.           |
+| Chia sẻ và PIN phía server (PR 10)                          | Đã triển khai code — chờ nghiệm thu | Server PIN bất biến, token phiên chung, consent/revocation và regression tests; cần chạy PostgreSQL integration/a11y và qua cổng vận hành. |
+| Replay và viewer SSE (PR 5/11)                              | Chưa hoàn tất                       | Viewer hiện chỉ nhận snapshot, chưa có event log replay đầy đủ/SSE.                                                                        |
+| Chính sách vận hành trước rollout                           | ROLLOUT BLOCKED                     | Chưa chốt thời hạn/xóa PIN và backup; đã duyệt kiểm tra publisher mỗi 5 giây + trước event, fail closed. Replay thuộc PR 11.               |
 
 ## PR 1a — Harness kiểm thử migration
 
@@ -217,7 +217,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - Server là nơi quyết định quyền; các nhánh denied không tạo share, không mở publisher và không gửi transcript ra web. Phiên ghi âm cục bộ vẫn tiếp tục.
 - Khi được phép, server tạo/định danh meeting, tạo PIN CSPRNG 6–12 chữ số, lưu PIN gốc cùng hash có salt và trả link/PIN cho owner. Retry cùng `clientMeetingId` kể cả đồng thời hoặc mất response trả cùng meeting/slug/PIN khi share vẫn live; không kích hoạt lại share ended/thu hồi.
 - Giới hạn đọc PIN gốc cho owner đã xác thực; không đưa PIN/token vào log, URL hoặc metadata công khai. Giữ PIN gốc cả sau khi share kết thúc/thu hồi; xác định bảo vệ DB/backup và thời hạn lưu/xóa tối đa trước rollout. Không triển khai đổi PIN.
-- Thiết kế migration additive và tương thích extension đã cài theo `MIN_SUPPORTED_PROTOCOL`; share cũ chỉ có hash phải được owner cung cấp PIN cũ và server xác thực thành công trước khi lưu PIN gốc. Không tự đổi PIN hay nới kiểm tra quyền trong đường chuyển tiếp. Không sửa migration đã áp dụng.
+- Migration additive; theo quyết định đã duyệt khi chưa có người dùng, cập nhật web/realtime/extension đồng bộ sang HTTP/auth mới, không hỗ trợ publisher token cũ. WebSocket vẫn nhận wire 1/2 theo `MIN_SUPPORTED_PROTOCOL`. Share cũ chỉ có hash phải được owner cung cấp `legacyPin` đúng trước khi lưu PIN gốc; không đổi PIN/nới quyền. Không sửa migration đã áp dụng.
 - Xử lý endpoint web hiện có thể ghi đè `pinHash`: bảo đảm PIN gốc và hash nhất quán, không âm thầm đổi PIN; thiết kế tương thích và kế hoạch rollout/rollback trước khi thay đổi hành vi.
 - Chỉ gửi segment phát sinh sau khi server chấp nhận chia sẻ; không đồng bộ ngược transcript đã có trước đó trong phiên.
 - Lỗi tạo share/kết nối được hiển thị rõ và có thể thử lại mà không tạo meeting/share trùng.

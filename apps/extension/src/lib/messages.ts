@@ -10,7 +10,7 @@ export type BackgroundRequest =
   | { type: 'GET_SESSION'; sessionId: string }
   | { type: 'DELETE_SESSION'; sessionId: string }
   | { type: 'SIGN_OUT' }
-  | { type: 'SHARE_MEETING'; sessionId: string }
+  | { type: 'SHARE_MEETING'; sessionId: string; legacyPin?: string }
   | { type: 'RENAME_SPEAKER'; sessionId: string; speaker: number; name: string }
   | { type: 'UPDATE_SUMMARY'; sessionId: string; patch: Partial<SummaryState> };
 
@@ -39,7 +39,8 @@ export type BroadcastEvent =
   | { type: 'SEGMENT_FINAL'; sessionId: string; segment: Segment }
   | { type: 'SEGMENT_TRANSLATED'; sessionId: string; id: string; translation?: string; error?: string }
   | { type: 'SESSION_UPDATED'; session: Session }
-  | { type: 'CAPTURE_STATE'; state: CaptureState };
+  | { type: 'CAPTURE_STATE'; state: CaptureState }
+  | { type: 'PUBLISH_STATE'; sessionId: string; connected: boolean; message?: string };
 
 export type AnyMessage = BackgroundRequest | OffscreenRequest | BroadcastEvent;
 

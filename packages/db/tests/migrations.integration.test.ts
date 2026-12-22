@@ -9,6 +9,49 @@ import { createTemporaryDatabase } from './helpers/temporary-database';
 import { createMigrationFolderThrough } from './helpers/migration-folder';
 import { readPermissionMatrixDefaults } from './helpers/permission-matrix';
 
+describe('share PIN upgrade (integration)', () => {
+  it('adds nullable plaintext without rewriting a legacy hash, slug, or revocation state', async () => {
+    const temporary = await createTemporaryDatabase();
+    const client = postgres(temporary.url, { max: 1, prepare: false });
+    let subset: Awaited<ReturnType<typeof createMigrationFolderThrough>> | undefined;
+    try {
+      await client.unsafe(readFileSync(resolve(import.meta.dirname, '../sql/000_extensions.sql'), 'utf8'));
+      subset = await createMigrationFolderThrough(resolve(import.meta.dirname, '../drizzle'), '0007_bent_songbird');
+      const db = drizzle(client);
+      await migrate(db, { migrationsFolder: subset.folder });
+      const userId = '00000000-0000-4000-8000-000000000081';
+      const meetingId = '00000000-0000-4000-8000-000000000082';
+      await client.unsafe('INSERT INTO users (id, email) VALUES ($1, $2)', [userId, 'synthetic-share@example.test']);
+      await client.unsafe(
+        'INSERT INTO meetings (id, owner_id, title, source_language, started_at) VALUES ($1, $2, $3, $4, now())',
+        [meetingId, userId, 'Synthetic', 'en'],
+      );
+      await client.unsafe(
+        'INSERT INTO meeting_shares (meeting_id, slug, pin_hash, enabled) VALUES ($1, $2, $3, false)',
+        [meetingId, 'synthetic-legacy-slug', 'synthetic-preserved-hash'],
+      );
+      await migrate(db, { migrationsFolder: resolve(import.meta.dirname, '../drizzle') });
+      expect(
+        await client.unsafe('SELECT slug, pin_hash, pin_plain, enabled FROM meeting_shares WHERE meeting_id = $1', [
+          meetingId,
+        ]),
+      ).toEqual([
+        { slug: 'synthetic-legacy-slug', pin_hash: 'synthetic-preserved-hash', pin_plain: null, enabled: false },
+      ]);
+    } finally {
+      try {
+        await client.end({ timeout: 5 });
+      } finally {
+        try {
+          await subset?.cleanup();
+        } finally {
+          await temporary.cleanup();
+        }
+      }
+    }
+  });
+});
+
 describe('database migrations (integration)', () => {
   let temporaryDatabase: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
   let client: ReturnType<typeof postgres> | undefined;

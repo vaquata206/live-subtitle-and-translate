@@ -32,6 +32,8 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(page.getByRole('heading', { name: 'Phát cuộc họp lên web' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Nâng cấp' })).toHaveCount(4);
     await expect(page.getByRole('link', { name: 'Vai trò và người dùng' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Kết nối extension' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Tạo token đồng bộ' })).toHaveCount(0);
   });
 
   test('admin sees all-account usage, unlimited entitlement status, and permitted navigation', async ({ page }) => {
@@ -85,7 +87,7 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(page.getByText('Synthetic subtitle')).toHaveCount(0);
   });
 
-  test('admin sees other metadata only, but can read own old content and share with a PIN', async ({ page }) => {
+  test('admin reads own history but creates immutable server PINs only for live meetings', async ({ page }) => {
     await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
     await page.goto('/app/meetings');
     await page.getByRole('link', { name: 'Synthetic PR7 owner meeting' }).click();
@@ -99,43 +101,38 @@ test.describe('PR7 app dashboard and shell', () => {
     await page.getByRole('link', { name: 'Synthetic old admin meeting' }).click();
     await expect(page.getByText('Synthetic subtitle')).toBeVisible();
     await expect(page.getByText('Synthetic summary')).toBeVisible();
-    await page.getByLabel('Mã truy cập (6–12 chữ số)').fill('123456');
-    await page.getByRole('button', { name: 'Tạo hoặc đổi mã chia sẻ' }).click();
-    const shareLink = page.getByRole('link', { name: /^\/m\// });
-    await expect(shareLink).toBeVisible();
-    const firstShare = await shareLink.getAttribute('href');
-    if (!firstShare) throw new Error('The first synthetic share was not created.');
-    await shareLink.click();
-    await page.getByLabel('Mã truy cập riêng').fill('654321');
-    await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
-    await expect(page.getByText(/Mã truy cập không hợp lệ/)).toBeVisible();
-    await page.getByLabel('Mã truy cập riêng').fill('123456');
-    await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
-    await expect(page.getByText('Synthetic subtitle')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Tạo hoặc lấy lại chia sẻ' })).toHaveCount(0);
+    const endedId = page.url().split('/').pop();
+    expect((await page.request.put(`/api/meetings/${endedId}/share`, { data: {} })).status()).toBe(409);
 
     await page.goto('/app/meetings');
     await page.getByRole('link', { name: 'Synthetic PR7 admin meeting' }).click();
-    await expect(page.getByRole('heading', { name: 'Synthetic PR7 admin meeting', level: 1 })).toBeVisible();
-    const secondId = page.url().split('/').pop();
-    const secondShareResponse = await page.request.put(`/api/meetings/${secondId}/share`, {
-      data: { pin: '654321' },
-    });
-    expect(secondShareResponse.status()).toBe(200);
-    const secondShare = (await secondShareResponse.json()) as { slug: string };
-    const firstSlug = firstShare.split('/').pop();
-    expect(
-      (
-        await page.request.post(`/api/public/meetings/${secondShare.slug}/content`, { data: { pin: '123456' } })
-      ).status(),
-    ).toBe(403);
-    expect(
-      (await page.request.post(`/api/public/meetings/${firstSlug}/content`, { data: { pin: '654321' } })).status(),
-    ).toBe(403);
-    expect(
-      (
-        await page.request.post(`/api/public/meetings/${secondShare.slug}/content`, { data: { pin: '654321' } })
-      ).status(),
-    ).toBe(200);
+    const liveId = page.url().split('/').pop();
+    const created = page.waitForResponse(
+      (response) => response.url().endsWith(`/api/meetings/${liveId}/share`) && response.request().method() === 'PUT',
+    );
+    await page.getByRole('button', { name: 'Tạo hoặc lấy lại chia sẻ' }).click();
+    const canonical = (await (await created).json()) as { meetingId: string; slug: string; pin: string };
+    expect(canonical.pin).toMatch(/^\d{6}$/);
+    const wrongPin = canonical.pin === '000000' ? '111111' : '000000';
+    const shareLink = page.getByRole('link', { name: /^\/m\// });
+    await expect(shareLink).toBeVisible();
+    await expectNoAccessibilityViolations(page);
+    await shareLink.click();
+    await page.getByLabel('Mã truy cập riêng').fill(wrongPin);
+    await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+    await expect(page.getByText(/Mã truy cập không hợp lệ/)).toBeVisible();
+    await page.getByLabel('Mã truy cập riêng').fill(canonical.pin);
+    await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+    await expect(page.getByText('Synthetic subtitle')).toBeVisible();
+
+    const retry = await page.request.put(`/api/meetings/${liveId}/share`, { data: {} });
+    expect(retry.status()).toBe(200);
+    expect(await retry.json()).toEqual(canonical);
+    expect((await page.request.put(`/api/meetings/${liveId}/share`, { data: { legacyPin: wrongPin } })).status()).toBe(
+      409,
+    );
+    expect((await page.request.put(`/api/meetings/${liveId}/share`, { data: { pin: wrongPin } })).status()).toBe(400);
   });
 
   test('custom roles do not bypass retention', async ({ page }) => {

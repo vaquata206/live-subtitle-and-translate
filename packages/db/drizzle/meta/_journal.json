@@ -57,6 +57,13 @@
       "when": 1796375288526,
       "tag": "0007_bent_songbird",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797842059448,
+      "tag": "0008_loud_gabe_jones",
+      "breakpoints": true
     }
   ]
 }

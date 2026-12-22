@@ -328,6 +328,7 @@ export const meetingShares = pgTable('meeting_shares', {
     .references(() => meetings.id, { onDelete: 'cascade' }),
   slug: text('slug').notNull().unique(),
   pinHash: text('pin_hash'),
+  pinPlain: text('pin_plain'),
   enabled: boolean('enabled').notNull().default(true),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   allowTranscriptAfter: boolean('allow_transcript_after').notNull().default(true),

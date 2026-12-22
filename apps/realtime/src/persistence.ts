@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
-import { and, count, createDb, eq, gt, isNull, schema, sql } from '@lst/db';
-import { FEATURES, requireFeature, requireQuota, resolveEntitlements, UNLIMITED } from '@lst/entitlements';
+import { and, createDb, eq, gt, isNull, schema, sql } from '@lst/db';
+import { FEATURES, requireFeature, resolveEntitlements, UNLIMITED } from '@lst/entitlements';
 import type { HelloMessage, PublisherEvent } from '@lst/protocol';
-import type { Principal, PublishSession, RealtimeDeps } from './server';
+import { PublishDeniedError, type Principal, type PublishSession, type RealtimeDeps } from './server';
 
 const {
-  extensionAccessTokens,
   meetings,
   planFeatures,
   segmentTranslations,
@@ -15,18 +14,41 @@ const {
   summaries,
   userFeatureOverrides,
   users,
+  meetingShares,
+  deviceRefreshTokens,
+  deviceTokens,
+  roles,
 } = schema;
+
+type Reader = Pick<ReturnType<typeof createDb>, 'select'>;
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-async function resolvePublishFeature(db: ReturnType<typeof createDb>, userId: string) {
-  const [user] = await db.select({ role: users.role }).from(users).where(eq(users.id, userId)).limit(1);
-  if (!user) throw new Error('Publisher account not found');
+/**
+ * Resolves plan/default values plus unexpired user overrides, then requires both sharing features.
+ * Mirrors web effective-role handling, including the role_id rollout flag.
+ */
+async function resolvePublishFeature(db: Reader, userId: string) {
+  const [user] = await db
+    .select({ role: users.role, roleId: users.roleId })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!user) throw new PublishDeniedError();
+  const roleIdEnabled = process.env.AUTH_ROLE_ID_READ_ENABLED === 'true';
+  if (roleIdEnabled && !user.roleId) throw new PublishDeniedError();
+  const [role] = await db
+    .select({ key: roles.key })
+    .from(roles)
+    .where(roleIdEnabled && user.roleId ? eq(roles.id, user.roleId) : eq(roles.key, user.role))
+    .limit(1);
+  if (!role || (user.role === 'admin' && role.key !== 'admin')) throw new PublishDeniedError();
 
   let plan = { code: 'default', features: {} as Record<string, unknown> };
   if (user.role === 'admin') {
+    // Build the legacy admin entitlement baseline from catalog types, not client-supplied permissions.
     plan = {
       code: 'admin',
       features: Object.fromEntries(
@@ -52,6 +74,7 @@ async function resolvePublishFeature(db: ReturnType<typeof createDb>, userId: st
     }
   }
 
+  // The shared resolver validates values and ignores expired overrides, including for the admin baseline.
   const overrides = await db
     .select({
       feature: userFeatureOverrides.featureKey,
@@ -60,34 +83,99 @@ async function resolvePublishFeature(db: ReturnType<typeof createDb>, userId: st
     })
     .from(userFeatureOverrides)
     .where(eq(userFeatureOverrides.userId, userId));
-  const entitlement = resolveEntitlements(
+  let entitlement = resolveEntitlements(
     plan,
     overrides.map((row) => ({ feature: row.feature, value: row.value, expiresAt: row.expiresAt?.getTime() })),
   );
+  if (role.key !== 'admin' && entitlement.plan === 'admin') throw new PublishDeniedError();
+  if (role.key === 'admin') {
+    // Effective admins bypass overrides just as the web authorization layer does.
+    const values = Object.fromEntries(
+      Object.entries(FEATURES).map(([key, definition]) => [
+        key,
+        definition.type === 'bool' ? true : definition.type === 'int' ? UNLIMITED : ['*'],
+      ]),
+    ) as typeof entitlement.values;
+    entitlement = { ...entitlement, values };
+  }
   requireFeature(entitlement, 'publish.live');
+  requireFeature(entitlement, 'share.pin_link');
   return entitlement;
 }
 
+async function validatePrincipal(db: Reader, principal: Principal) {
+  if (!principal.refreshTokenId) throw new PublishDeniedError();
+  const [active] = await db
+    .select({ userId: deviceTokens.userId })
+    .from(deviceRefreshTokens)
+    .innerJoin(deviceTokens, eq(deviceRefreshTokens.deviceTokenId, deviceTokens.id))
+    .innerJoin(users, eq(deviceTokens.userId, users.id))
+    .where(
+      and(
+        eq(deviceRefreshTokens.id, principal.refreshTokenId),
+        eq(deviceTokens.userId, principal.userId),
+        gt(deviceRefreshTokens.expiresAt, new Date()),
+        isNull(deviceRefreshTokens.consumedAt),
+        isNull(deviceRefreshTokens.revokedAt),
+        isNull(deviceTokens.revokedAt),
+      ),
+    )
+    .limit(1);
+  if (!active || active.userId !== principal.userId) throw new PublishDeniedError();
+}
+
+async function validateShareAndFeatures(db: Reader, session: PublishSession) {
+  if (!session.principal) throw new PublishDeniedError();
+  await validatePrincipal(db, session.principal);
+  const [share] = await db
+    .select({ enabled: meetingShares.enabled, expiresAt: meetingShares.expiresAt })
+    .from(meetingShares)
+    .where(eq(meetingShares.meetingId, session.meetingId))
+    .limit(1);
+  if (!share?.enabled || (share.expiresAt && share.expiresAt.getTime() <= Date.now())) {
+    throw new PublishDeniedError();
+  }
+  await resolvePublishFeature(db, session.principal.userId);
+}
+
+async function validateSession(db: Reader, session: PublishSession) {
+  const [meeting] = await db
+    .select({ ownerId: meetings.ownerId, status: meetings.status })
+    .from(meetings)
+    .where(eq(meetings.id, session.meetingId))
+    .limit(1);
+  if (!session.principal || !meeting || meeting.ownerId !== session.principal.userId || meeting.status !== 'live') {
+    throw new PublishDeniedError();
+  }
+  await validateShareAndFeatures(db, session);
+}
+
+/** Supplies database-backed authentication, meeting admission and transactional event storage to Fastify. */
 export function createRealtimeDeps(db = createDb()): RealtimeDeps {
   return {
     async authenticate(token): Promise<Principal | null> {
       if (token.length > 256) return null;
+      // Use the same extension session as the web API; consumed/revoked credentials and devices are denied.
       const [row] = await db
-        .select({ userId: extensionAccessTokens.userId })
-        .from(extensionAccessTokens)
+        .select({ userId: deviceTokens.userId, refreshTokenId: deviceRefreshTokens.id })
+        .from(deviceRefreshTokens)
+        .innerJoin(deviceTokens, eq(deviceRefreshTokens.deviceTokenId, deviceTokens.id))
+        .innerJoin(users, eq(deviceTokens.userId, users.id))
         .where(
           and(
-            eq(extensionAccessTokens.tokenHash, hashToken(token)),
-            gt(extensionAccessTokens.expiresAt, new Date()),
-            isNull(extensionAccessTokens.revokedAt),
+            eq(deviceRefreshTokens.tokenHash, hashToken(token)),
+            gt(deviceRefreshTokens.expiresAt, new Date()),
+            isNull(deviceRefreshTokens.consumedAt),
+            isNull(deviceRefreshTokens.revokedAt),
+            isNull(deviceTokens.revokedAt),
           ),
         )
         .limit(1);
-      return row ? { userId: row.userId } : null;
+      return row ? { userId: row.userId, refreshTokenId: row.refreshTokenId } : null;
     },
 
     async openSession(principal, hello: HelloMessage): Promise<PublishSession> {
-      const entitlement = await resolvePublishFeature(db, principal.userId);
+      // Share creation and quota admission belong to the web API; this path only resumes an owned live meeting.
       if (hello.meetingId) {
         const [meeting] = await db
           .select({ id: meetings.id, ownerId: meetings.ownerId, lastSeq: meetings.lastSeq, status: meetings.status })
@@ -95,89 +183,53 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           .where(eq(meetings.id, hello.meetingId))
           .limit(1);
         if (!meeting || meeting.ownerId !== principal.userId || meeting.status !== 'live') {
-          throw new Error('Meeting cannot be resumed');
+          throw new PublishDeniedError('Meeting cannot be resumed');
         }
-        return { meetingId: meeting.id, ackedSeq: meeting.lastSeq };
+        const session = { meetingId: meeting.id, ackedSeq: meeting.lastSeq, principal };
+        await validateShareAndFeatures(db, session);
+        // The committed database sequence, not the client's resume hint, determines the next accepted event.
+        return session;
       }
-      if (!hello.meeting) throw new Error('Meeting metadata is required for a new session');
-      const metadata = hello.meeting;
-      if (hello.clientMeetingId) {
-        const [existing] = await db
-          .select({ id: meetings.id, lastSeq: meetings.lastSeq, status: meetings.status })
-          .from(meetings)
-          .where(and(eq(meetings.ownerId, principal.userId), eq(meetings.clientMeetingId, hello.clientMeetingId)))
-          .limit(1);
-        if (existing) {
-          if (existing.status !== 'live') throw new Error('Meeting is not live');
-          return { meetingId: existing.id, ackedSeq: existing.lastSeq };
-        }
-      }
-      const meeting = await db.transaction(async (tx) => {
-        await tx.select({ id: users.id }).from(users).where(eq(users.id, principal.userId)).for('update').limit(1);
-        if (hello.clientMeetingId) {
-          const [existing] = await tx
-            .select({ id: meetings.id, lastSeq: meetings.lastSeq, status: meetings.status })
-            .from(meetings)
-            .where(and(eq(meetings.ownerId, principal.userId), eq(meetings.clientMeetingId, hello.clientMeetingId)))
-            .limit(1);
-          if (existing) {
-            if (existing.status !== 'live') throw new Error('Meeting is not live');
-            return existing;
-          }
-        }
-        const [activeMeetings] = await tx
-          .select({ value: count() })
-          .from(meetings)
-          .where(and(eq(meetings.ownerId, principal.userId), eq(meetings.status, 'live')));
-        entitlement.usage['meetings.live_concurrent'] = activeMeetings?.value ?? 0;
-        requireQuota(entitlement, 'meetings.live_concurrent', 1);
-        const values = {
-          ownerId: principal.userId,
-          clientMeetingId: hello.clientMeetingId,
-          title: metadata.title,
-          sourceUrl: metadata.sourceUrl,
-          sourceLanguage: metadata.sourceLanguage,
-          startedAt: new Date(metadata.startedAt),
-        };
-        const [inserted] = await tx
-          .insert(meetings)
-          .values(values)
-          .onConflictDoNothing({ target: [meetings.ownerId, meetings.clientMeetingId] })
-          .returning({ id: meetings.id, lastSeq: meetings.lastSeq });
-        if (inserted) return inserted;
-        const [conflict] = await tx
-          .select({ id: meetings.id, lastSeq: meetings.lastSeq })
-          .from(meetings)
-          .where(and(eq(meetings.ownerId, principal.userId), eq(meetings.clientMeetingId, hello.clientMeetingId ?? '')))
-          .limit(1);
-        return conflict;
-      });
-      if (!meeting) throw new Error('Could not create meeting');
-      return { meetingId: meeting.id, ackedSeq: meeting.lastSeq };
+      throw new PublishDeniedError('A shared live meetingId is required');
     },
 
-    async handleEvents(session: PublishSession, events: PublisherEvent[]): Promise<void> {
+    async validateSession(session) {
+      await validateSession(db, session);
+    },
+
+    async handleEvents(session: PublishSession, events: PublisherEvent[], isStopped = () => false): Promise<void> {
       let committedSeq = session.ackedSeq;
       await db.transaction(async (tx) => {
+        // Lock the meeting before checking status, identity and authorization inside the write transaction.
+        const [meeting] = await tx
+          .select({ lastSeq: meetings.lastSeq, status: meetings.status, ownerId: meetings.ownerId })
+          .from(meetings)
+          .where(eq(meetings.id, session.meetingId))
+          .for('update')
+          .limit(1);
+        if (
+          !session.principal ||
+          !meeting ||
+          meeting.ownerId !== session.principal.userId ||
+          meeting.status !== 'live'
+        ) {
+          throw new PublishDeniedError();
+        }
+        await validateShareAndFeatures(tx, session);
+        if (isStopped()) throw new PublishDeniedError();
+        let lastSeq = meeting.lastSeq;
+        let ended = false;
         for (const event of events) {
+          if (ended) throw new PublishDeniedError();
+          // Interim text has no durable sequence and must not enter the stored transcript.
           if (event.type === 'segment.interim') continue;
-          const [meeting] = await tx
-            .select({ lastSeq: meetings.lastSeq, status: meetings.status })
-            .from(meetings)
-            .where(eq(meetings.id, session.meetingId))
-            .for('update')
-            .limit(1);
-          if (
-            !meeting ||
-            (meeting.status !== 'live' && event.type !== 'minutes.update' && event.type !== 'meeting.end')
-          ) {
-            throw new Error('Meeting is not live');
-          }
-          if (event.seq <= meeting.lastSeq) continue;
-          if (event.seq !== meeting.lastSeq + 1) throw new Error('Event sequence gap');
+          // Retries are no-ops; gaps abort the transaction instead of acknowledging missing content.
+          if (event.seq <= lastSeq) continue;
+          if (event.seq !== lastSeq + 1) throw new Error('Event sequence gap');
 
           switch (event.type) {
             case 'segment.final':
+              // Protocol offsets are seconds; storage uses integer milliseconds and stable segment IDs.
               await tx
                 .insert(segments)
                 .values({
@@ -193,6 +245,7 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
                 .onConflictDoNothing();
               break;
             case 'segment.translation':
+              // Keep the latest value for this segment/language rather than append duplicate translations.
               await tx
                 .insert(segmentTranslations)
                 .values({
@@ -213,6 +266,7 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
                 .onConflictDoUpdate({ target: [speakers.meetingId, speakers.idx], set: { displayName: event.name } });
               break;
             case 'summary.live':
+              // Live summary and structured minutes share a row but update separate columns.
               await tx
                 .insert(summaries)
                 .values({ meetingId: session.meetingId, liveText: event.text, liveLang: event.lang })
@@ -234,16 +288,22 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
               await tx.update(meetings).set({ title: event.title }).where(eq(meetings.id, session.meetingId));
               break;
             case 'meeting.end':
+              ended = true;
               await tx
                 .update(meetings)
                 .set({ status: 'ended', endedAt: new Date(event.endedAt) })
                 .where(eq(meetings.id, session.meetingId));
               break;
           }
+          // Content and its sequence commit together; any later failure rolls back the entire batch.
           await tx.update(meetings).set({ lastSeq: event.seq }).where(eq(meetings.id, session.meetingId));
           committedSeq = event.seq;
+          lastSeq = event.seq;
         }
+        // A concurrent idle denial or disconnect must roll back in-flight work before commit.
+        if (isStopped()) throw new PublishDeniedError();
       });
+      // Publish the in-memory acknowledgement position only after the transaction has committed.
       session.ackedSeq = committedSeq;
     },
   };

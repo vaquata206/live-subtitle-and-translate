@@ -5,7 +5,7 @@ import { createRealtimeDeps } from '../src/persistence';
 
 describe('resuming publisher sessions', () => {
   it('rejects a previously ended meeting even when the owner has publish entitlement', async () => {
-    const rows = [[{ role: 'admin' }], [], [{ id: 'meeting-id', ownerId: 'owner-id', lastSeq: 0, status: 'ended' }]];
+    const rows = [[{ id: 'meeting-id', ownerId: 'owner-id', lastSeq: 0, status: 'ended' }]];
     const db = {
       select: vi.fn(() => {
         const row = rows.shift() ?? [];

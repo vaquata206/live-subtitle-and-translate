@@ -38,6 +38,7 @@ const els = {
   shareQr: $<HTMLCanvasElement>('shareQr'),
   shareUrl: $<HTMLInputElement>('shareUrl'),
   sharePin: $<HTMLElement>('sharePin'),
+  legacySharePin: $<HTMLInputElement>('legacySharePin'),
   accountInfo: $<HTMLElement>('accountInfo'),
   accountLogin: $<HTMLButtonElement>('accountLogin'),
   accountRetry: $<HTMLButtonElement>('accountRetry'),
@@ -411,6 +412,14 @@ function applyEventToSession(ev: BroadcastEvent, render: boolean) {
 chrome.runtime.onMessage.addListener((msg: BroadcastEvent & { target?: string }) => {
   if (msg?.target) return;
   switch (msg.type) {
+    case 'PUBLISH_STATE':
+      if (msg.sessionId === captureState.sessionId) {
+        if (!msg.connected) clearShareOutput();
+        els.shareResult.textContent = msg.connected
+          ? 'Đã kết nối chia sẻ.'
+          : (msg.message ?? 'Kết nối chia sẻ đã đóng.');
+      }
+      break;
     case 'CAPTURE_STATE': {
       const prevSession = captureState.sessionId;
       const wasActive = isActive();
@@ -495,13 +504,23 @@ els.shareMeeting.addEventListener('click', async () => {
       els.shareResult.textContent = 'Cần cấp quyền kết nối máy chủ để chia sẻ.';
       return;
     }
-    const result = await sendToBackground({ type: 'SHARE_MEETING', sessionId: captureState.sessionId });
+    const legacyPin = els.legacySharePin.value.trim();
+    if (legacyPin && !/^\d{6,12}$/.test(legacyPin)) {
+      els.shareResult.textContent = 'PIN cũ phải gồm 6–12 chữ số.';
+      return;
+    }
+    const result = await sendToBackground({
+      type: 'SHARE_MEETING',
+      sessionId: captureState.sessionId,
+      ...(legacyPin ? { legacyPin } : {}),
+    });
     if (!result.ok) {
       els.shareResult.textContent = result.error;
       return;
     }
     els.shareUrl.value = result.url;
     els.sharePin.textContent = result.pin;
+    els.legacySharePin.value = '';
     els.shareOutput.hidden = false;
     try {
       await QRCode.toCanvas(els.shareQr, result.url, { width: 180, margin: 2 });

@@ -1,6 +1,7 @@
 'use client';
 
 import type { MeetingMinutes } from '@lst/core/types';
+import { ExtensionShareResponseSchema } from '@lst/protocol/auth';
 import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
 import styles from './meeting-detail.module.css';
@@ -197,7 +198,7 @@ export function MeetingDetail({
               />
             </>
           ) : null}
-          {meeting.ownerId === actorId && <ShareMeeting id={id} canShare={canShare} />}
+          {meeting.ownerId === actorId && meeting.status === 'live' && <ShareMeeting id={id} canShare={canShare} />}
         </>
       ) : null}
     </div>
@@ -288,6 +289,7 @@ function Minutes({ minutes, liveText }: { minutes: MeetingMinutes | null; liveTe
 
 function ShareMeeting({ id, canShare }: { id: string; canShare: boolean }) {
   const [pin, setPin] = useState('');
+  const [legacyPin, setLegacyPin] = useState('');
   const [slug, setSlug] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -297,13 +299,26 @@ function ShareMeeting({ id, canShare }: { id: string; canShare: boolean }) {
     setBusy(true);
     setError('');
     setSlug('');
+    setPin('');
     try {
       const response = await fetch(`/api/meetings/${encodeURIComponent(id)}/share`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify(legacyPin ? { legacyPin } : {}),
       });
       if (!response.ok) {
+        if (response.status === 409) {
+          const body: unknown = await response.json();
+          const code = body && typeof body === 'object' && 'error' in body ? body.error : '';
+          setError(
+            code === 'legacy_pin_required'
+              ? 'Chia sẻ cũ cần PIN gốc. Hãy nhập PIN cũ rồi thử lại.'
+              : code === 'invalid_pin'
+                ? 'PIN cũ không đúng.'
+                : 'Chia sẻ đã kết thúc, bị thu hồi hoặc hết hạn; không thể kích hoạt lại.',
+          );
+          return;
+        }
         setError(
           response.status === 403
             ? 'Gói hiện tại không cho phép chia sẻ cuộc họp.'
@@ -311,9 +326,15 @@ function ShareMeeting({ id, canShare }: { id: string; canShare: boolean }) {
         );
         return;
       }
-      const result = (await response.json()) as { slug: string };
-      setSlug(result.slug);
-      setPin('');
+      const result = ExtensionShareResponseSchema.safeParse(await response.json());
+      if (!result.success) {
+        setError('Máy chủ trả kết quả chia sẻ không hợp lệ.');
+        return;
+      }
+      // Display only the canonical server PIN; recovery input never selects a new PIN.
+      setSlug(result.data.slug);
+      setPin(result.data.pin);
+      setLegacyPin('');
     } catch {
       setError('Không thể kết nối để tạo liên kết. Hãy thử lại.');
     } finally {
@@ -326,9 +347,9 @@ function ShareMeeting({ id, canShare }: { id: string; canShare: boolean }) {
       <h2 id="meeting-share">Chia sẻ cuộc họp</h2>
       {canShare ? (
         <>
-          <p>Đặt mã riêng cho cuộc họp và gửi mã cùng liên kết cho người xem.</p>
+          <p>Máy chủ tạo mã PIN. Gửi mã cùng liên kết cho người xem; không thể đổi mã PIN.</p>
           <form onSubmit={(event) => void submit(event)}>
-            <label htmlFor="meeting-share-pin">Mã truy cập (6–12 chữ số)</label>
+            <label htmlFor="meeting-share-pin">PIN cũ (chỉ nhập khi khôi phục chia sẻ cũ)</label>
             <input
               id="meeting-share-pin"
               type="password"
@@ -337,18 +358,19 @@ function ShareMeeting({ id, canShare }: { id: string; canShare: boolean }) {
               pattern="[0-9]{6,12}"
               minLength={6}
               maxLength={12}
-              required
-              value={pin}
-              onChange={(event) => setPin(event.target.value)}
+              value={legacyPin}
+              onChange={(event) => setLegacyPin(event.target.value)}
             />
             <button type="submit" disabled={busy}>
-              {busy ? 'Đang tạo…' : 'Tạo hoặc đổi mã chia sẻ'}
+              {busy ? 'Đang tạo…' : 'Tạo hoặc lấy lại chia sẻ'}
             </button>
           </form>
           {error && <p role="alert">{error}</p>}
           {slug && (
             <p role="status">
               Liên kết chia sẻ: <Link href={`/m/${encodeURIComponent(slug)}`}>{`/m/${slug}`}</Link>
+              <br />
+              Mã PIN: <strong>{pin}</strong>
             </p>
           )}
         </>

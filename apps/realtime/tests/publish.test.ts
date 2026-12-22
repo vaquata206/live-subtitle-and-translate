@@ -1,8 +1,10 @@
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Writable } from 'node:stream';
+import type { FastifyServerOptions } from 'fastify';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { PROTOCOL_VERSION, type PublisherEvent } from '@lst/protocol';
-import { buildServer, denyAllDeps, type RealtimeDeps } from '../src/server';
+import { buildServer, denyAllDeps, PublishDeniedError, type RealtimeDeps } from '../src/server';
 
 const MEETING = '3f1c2b7e-8a4d-4c1e-9f2a-6b5d4e3c2a10';
 let close: (() => Promise<void>) | undefined;
@@ -12,8 +14,13 @@ afterEach(async () => {
   close = undefined;
 });
 
-async function start(deps: RealtimeDeps) {
-  const app = await buildServer({ deps, logger: false, helloTimeoutMs: 300 });
+async function start(
+  deps: RealtimeDeps,
+  validationIntervalMs = 5_000,
+  logger: FastifyServerOptions['logger'] = false,
+  validationTimeoutMs = 5_000,
+) {
+  const app = await buildServer({ deps, logger, helloTimeoutMs: 300, validationIntervalMs, validationTimeoutMs });
   await app.listen({ port: 0, host: '127.0.0.1' });
   close = () => app.close();
   const { port } = app.server.address() as AddressInfo;
@@ -53,6 +60,7 @@ function fakeDeps() {
   const deps: RealtimeDeps = {
     authenticate: async (t) => (t === 'good' ? { userId: 'u1' } : null),
     openSession: async () => ({ meetingId: MEETING, ackedSeq: 2 }),
+    validateSession: async () => undefined,
     handleEvents: async (_s, events) => {
       stored.push(...events);
     },
@@ -150,5 +158,268 @@ describe('realtime publish endpoint', () => {
     await c.open;
     c.send(hello());
     expect(await c.next()).toMatchObject({ type: 'error', code: 'forbidden' });
+  });
+
+  it.each([1, 2])('accepts and acknowledges events on protocol %i', async (protocol) => {
+    const { deps, stored } = fakeDeps();
+    const c = connect(await start(deps));
+    await c.open;
+    c.send(hello({ protocol }));
+    await c.next();
+    c.send(final(3));
+    expect(await c.next()).toEqual({ type: 'ack', seq: 3 });
+    expect(stored).toHaveLength(1);
+    c.ws.close();
+  });
+
+  it.each([
+    ['duplicate', final(2)],
+    ['interim', { type: 'segment.interim', speaker: 0, text: 'synthetic' }],
+    ['new event', final(3)],
+  ])('revalidates %s and closes without storing or acknowledging after revocation', async (_label, event) => {
+    const { deps, stored } = fakeDeps();
+    deps.validateSession = async () => {
+      throw new PublishDeniedError();
+    };
+    const c = connect(await start(deps));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    c.send(event);
+    expect(await c.next()).toMatchObject({ type: 'error', code: 'forbidden', fatal: true });
+    expect(await c.closed).toBe(4400);
+    expect(stored).toEqual([]);
+  });
+
+  it('closes on an idle revocation within one tick and does not overlap slow checks', async () => {
+    const { deps } = fakeDeps();
+    let rejectCheck: ((error: Error) => void) | undefined;
+    const validate = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectCheck = reject;
+        }),
+    );
+    deps.validateSession = validate;
+    const c = connect(await start(deps, 20));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    await vi.waitFor(() => expect(validate).toHaveBeenCalledTimes(1), { interval: 5, timeout: 1000 });
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    expect(validate).toHaveBeenCalledTimes(1);
+    rejectCheck?.(new PublishDeniedError());
+    expect(await c.next()).toMatchObject({ code: 'forbidden', fatal: true });
+    expect(await c.closed).toBe(4400);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(validate).toHaveBeenCalledTimes(1);
+  });
+
+  it('immediately rechecks after a slow idle check missed a tick', async () => {
+    const { deps } = fakeDeps();
+    let finishFirst: (() => void) | undefined;
+    const validate = vi.fn(async () => {
+      if (validate.mock.calls.length === 1) {
+        await new Promise<void>((resolve) => {
+          finishFirst = resolve;
+        });
+      } else {
+        throw new PublishDeniedError();
+      }
+    });
+    deps.validateSession = validate;
+    const c = connect(await start(deps, 50));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    await vi.waitFor(() => expect(finishFirst).toBeDefined(), { interval: 5, timeout: 1000 });
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    expect(validate).toHaveBeenCalledTimes(1);
+    finishFirst?.();
+    expect(await c.next()).toMatchObject({ code: 'forbidden' });
+    expect(await c.closed).toBe(4400);
+    expect(validate).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not expose database parameters or publisher content in errors or logs', async () => {
+    const { deps } = fakeDeps();
+    deps.authenticate = async () => {
+      throw new Error('private-db-parameter');
+    };
+    let logs = '';
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        logs += chunk.toString();
+        callback();
+      },
+    });
+    const c = connect(await start(deps, 5_000, { level: 'info', stream }));
+    await c.open;
+    c.send(hello({ token: 'private-test-token' }));
+    const error = await c.next();
+    expect(await c.closed).toBe(4400);
+    expect(error).toMatchObject({ code: 'internal', fatal: true });
+    expect(JSON.stringify(error) + logs).not.toContain('private-db-parameter');
+    expect(JSON.stringify(error) + logs).not.toContain('private-test-token');
+  });
+
+  it('fails closed when idle validation exceeds its timeout', async () => {
+    const { deps } = fakeDeps();
+    let release: (() => void) | undefined;
+    deps.validateSession = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const c = connect(await start(deps, 20, false, 40));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    expect(await c.next()).toMatchObject({ type: 'error', code: 'internal', fatal: true });
+    expect(await c.closed).toBe(4400);
+    release?.();
+  });
+
+  it('fails closed on an idle database error without exposing its details', async () => {
+    const { deps } = fakeDeps();
+    deps.validateSession = async () => {
+      throw new Error('private database parameters');
+    };
+    const c = connect(await start(deps, 20));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    expect(await c.next()).toEqual({
+      type: 'error',
+      code: 'internal',
+      message: 'publisher operation failed',
+      fatal: true,
+    });
+    expect(await c.closed).toBe(4400);
+  });
+
+  it('times out a stalled event validation without storing or acknowledging', async () => {
+    const { deps, stored } = fakeDeps();
+    let release: (() => void) | undefined;
+    deps.validateSession = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const c = connect(await start(deps, 5_000, false, 40));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    c.send(final(3));
+    expect(await c.next()).toMatchObject({ type: 'error', code: 'internal', fatal: true });
+    expect(await c.closed).toBe(4400);
+    release?.();
+    expect(stored).toEqual([]);
+  });
+
+  it('times out a stalled event operation and cancels its eventual write', async () => {
+    const { deps, stored } = fakeDeps();
+    let release: (() => void) | undefined;
+    let finished: (() => void) | undefined;
+    const workFinished = new Promise<void>((resolve) => {
+      finished = resolve;
+    });
+    deps.handleEvents = async (_session, events, isStopped) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      if (!isStopped?.()) stored.push(...events);
+      finished?.();
+    };
+    const c = connect(await start(deps, 5_000, false, 40));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    c.send(final(3));
+    c.send(final(4));
+    expect(await c.next()).toMatchObject({ type: 'error', code: 'internal', fatal: true });
+    expect(await c.closed).toBe(4400);
+    release?.();
+    await workFinished;
+    expect(stored).toEqual([]);
+  });
+
+  it('fails closed on database errors and ignores queued events after a fatal denial', async () => {
+    const { deps, stored } = fakeDeps();
+    let release: (() => void) | undefined;
+    const validate = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      throw new Error('sensitive database parameters');
+    });
+    deps.validateSession = validate;
+    const c = connect(await start(deps));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    c.send(final(3));
+    c.send(final(4));
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release?.();
+    const error = await c.next();
+    expect(error).toEqual({ type: 'error', code: 'internal', message: 'publisher operation failed', fatal: true });
+    expect(await c.closed).toBe(4400);
+    expect(validate).toHaveBeenCalledTimes(1);
+    expect(stored).toEqual([]);
+  });
+
+  it('cancels in-flight storage and queued work after a concurrent idle denial', async () => {
+    const { deps, stored } = fakeDeps();
+    let release: (() => void) | undefined;
+    let finished: (() => void) | undefined;
+    const workFinished = new Promise<void>((resolve) => {
+      finished = resolve;
+    });
+    const validate = vi.fn(async () => {
+      if (validate.mock.calls.length > 1) throw new PublishDeniedError();
+    });
+    deps.validateSession = validate;
+    deps.handleEvents = async (_session, events, isStopped) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      if (!isStopped?.()) stored.push(...events);
+      finished?.();
+    };
+    const c = connect(await start(deps, 200));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    c.send(final(3));
+    c.send(final(4));
+    await vi.waitFor(() => expect(release).toBeDefined(), { interval: 5, timeout: 1000 });
+    expect(await c.next()).toMatchObject({ code: 'forbidden' });
+    expect(await c.closed).toBe(4400);
+    release?.();
+    await workFinished;
+    expect(stored).toEqual([]);
+    expect(validate).toHaveBeenCalledTimes(2);
+  });
+
+  it('acknowledges meeting end after storage, closes, and discards subsequent queued events', async () => {
+    const { deps, stored } = fakeDeps();
+    let commit: (() => void) | undefined;
+    deps.handleEvents = async (_session, events) => {
+      await new Promise<void>((resolve) => {
+        commit = resolve;
+      });
+      stored.push(...events);
+    };
+    const c = connect(await start(deps));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    c.send({ type: 'meeting.end', seq: 3, endedAt: Date.now() });
+    c.send(final(4));
+    await vi.waitFor(() => expect(commit).toBeDefined());
+    expect(stored).toEqual([]);
+    commit?.();
+    expect(await c.next()).toEqual({ type: 'ack', seq: 3 });
+    expect(await c.closed).toBe(1000);
+    expect(stored.map((event) => event.type)).toEqual(['meeting.end']);
   });
 });

@@ -78,7 +78,7 @@ describe('meeting shares API', () => {
     const response = await updateShare(
       new NextRequest(`http://localhost/api/meetings/${meetingId}/share`, {
         method: 'PUT',
-        body: JSON.stringify({ pin: '123456' }),
+        body: JSON.stringify({}),
         headers: { 'content-type': 'application/json' },
       }),
       { params: Promise.resolve({ id: meetingId }) },
@@ -126,7 +126,7 @@ describe('meeting shares API', () => {
     const response = await updateShare(
       new NextRequest(`http://localhost/api/meetings/${meetingId}/share`, {
         method: 'PUT',
-        body: JSON.stringify({ pin: '123456' }),
+        body: JSON.stringify({}),
         headers: { 'content-type': 'application/json' },
       }),
       { params: Promise.resolve({ id: meetingId }) },

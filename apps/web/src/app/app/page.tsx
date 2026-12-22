@@ -7,7 +7,7 @@ import { resolveUserEntitlements } from '@/lib/auth/entitlements';
 import { resolveMetricsRange } from '@/lib/metrics/date-range';
 import styles from './page.module.css';
 import { Dashboard } from './dashboard';
-import { ExtensionToken } from './extension-token';
+import { ExtensionConnection } from './extension-connection';
 
 export const metadata: Metadata = {
   title: 'Tổng quan',
@@ -29,7 +29,7 @@ function LegacyDashboard({ user }: { user: NonNullable<Awaited<ReturnType<typeof
           <p>{user.email}</p>
         </div>
       </div>
-      <ExtensionToken />
+      <ExtensionConnection />
     </section>
   );
 }
@@ -85,11 +85,9 @@ export default async function AppDashboardPage() {
         canPublishLive={entitlements.values['publish.live']}
         canSharePinLink={entitlements.values['share.pin_link']}
       />
-      {entitlements.values['publish.live'] && (
-        <div className={styles.extensionSection}>
-          <ExtensionToken />
-        </div>
-      )}
+      <div className={styles.extensionSection}>
+        <ExtensionConnection />
+      </div>
     </main>
   );
 }

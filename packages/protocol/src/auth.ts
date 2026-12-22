@@ -66,7 +66,11 @@ export const ExtensionShareRequestSchema = z
     title: z.string().min(1).max(500),
     sourceLanguage: z.string().min(1).max(35),
     startedAt: z.number().int().nonnegative().max(8_640_000_000_000_000),
-    pin: z.string().regex(/^\d{6,12}$/),
+    /** Only restores the original PIN of a hash-only share; never sets or rotates a PIN. */
+    legacyPin: z
+      .string()
+      .regex(/^\d{6,12}$/)
+      .optional(),
   })
   .strict();
 
@@ -74,8 +78,7 @@ export const ExtensionShareResponseSchema = z
   .object({
     meetingId: z.uuid(),
     slug: z.string().min(16).max(64),
-    token: z.string().min(32).max(256),
-    expiresAt: z.iso.datetime(),
+    pin: z.string().regex(/^\d{6,12}$/),
   })
   .strict();
 
@@ -130,12 +133,17 @@ export const MeetingShareSlugParamsSchema = z.object({
     .regex(/^[A-Za-z0-9_-]+$/),
 });
 
-export const MeetingShareUpdateSchema = z.object({
-  pin: z.string().regex(/^\d{6,12}$/),
-  expiresAt: z.iso.datetime().nullable().optional(),
-  allowTranscriptAfter: z.boolean().default(true),
-  allowDownload: z.boolean().default(false),
-});
+export const MeetingShareUpdateSchema = z
+  .object({
+    legacyPin: z
+      .string()
+      .regex(/^\d{6,12}$/)
+      .optional(),
+    expiresAt: z.iso.datetime().nullable().optional(),
+    allowTranscriptAfter: z.literal(false).default(false),
+    allowDownload: z.boolean().default(false),
+  })
+  .strict();
 
 export const PublicMeetingContentRequestSchema = z.object({
   pin: z.string().regex(/^\d{6,12}$/),

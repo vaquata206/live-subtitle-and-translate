@@ -1,0 +1,318 @@
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import { schema, type createDb } from '@lst/db';
+import type { HelloMessage, PublisherEvent } from '@lst/protocol';
+import { createRealtimeDeps } from '../src/persistence';
+import { buildServer } from '../src/server';
+
+const meetingId = '00000000-0000-4000-8000-000000000001';
+const principal = { userId: 'owner', refreshTokenId: 'refresh-id' };
+const hello: HelloMessage = { type: 'hello', protocol: 2, clientVersion: '1', token: 'synthetic', meetingId };
+const final: PublisherEvent = {
+  type: 'segment.final',
+  seq: 1,
+  segment: { id: 's1', speaker: 0, text: 'synthetic', start: 0, end: 1 },
+};
+
+function database() {
+  const state = {
+    tokenActive: true,
+    tokenExpiresAt: new Date(Date.now() + 60_000),
+    tokenRevoked: false,
+    tokenOwner: 'owner',
+    meeting: { id: meetingId, ownerId: 'owner', status: 'live', lastSeq: 0 },
+    share: { enabled: true, expiresAt: null as Date | null },
+    user: { role: 'user', roleId: 'role-id' } as { role: 'user' | 'admin'; roleId: string | null },
+    role: { key: 'user' } as { key: string } | null,
+    subscription: { code: 'pro', planId: 'plan' } as { code: string; planId: string } | null,
+    features: [
+      { key: 'publish.live', value: true },
+      { key: 'share.pin_link', value: true },
+    ],
+    overrides: [] as Array<{ feature: string; value: boolean; expiresAt: Date | null }>,
+    failTable: undefined as unknown,
+  };
+  const conditions: Array<{ table: unknown; expression: unknown }> = [];
+  const joins: unknown[] = [];
+  const writes: string[] = [];
+  let inTransaction = false;
+  const db = {
+    select: vi.fn(() => {
+      let table: unknown;
+      const rows = () => {
+        if (table === state.failTable) throw new Error('sensitive database parameters');
+        if (table === schema.deviceRefreshTokens)
+          return state.tokenActive && !state.tokenRevoked && state.tokenExpiresAt.getTime() > Date.now()
+            ? [{ userId: state.tokenOwner, refreshTokenId: 'refresh-id' }]
+            : [];
+        if (table === schema.meetings) return state.meeting ? [state.meeting] : [];
+        if (table === schema.meetingShares) return state.share ? [state.share] : [];
+        if (table === schema.users) return state.user ? [state.user] : [];
+        if (table === schema.roles) return state.role ? [state.role] : [];
+        if (table === schema.subscriptions) return state.subscription ? [state.subscription] : [];
+        if (table === schema.planFeatures) return state.features;
+        if (table === schema.userFeatureOverrides) return state.overrides;
+        throw new Error('unexpected table');
+      };
+      const query = {
+        from: (value: unknown) => {
+          table = value;
+          return query;
+        },
+        innerJoin: (joined: unknown) => {
+          joins.push(joined);
+          return query;
+        },
+        where: (expression: unknown) => {
+          conditions.push({ table, expression });
+          return query;
+        },
+        for: () => query,
+        limit: async () => rows(),
+        then: (resolve: (value: unknown[]) => unknown, reject: (error: unknown) => unknown) =>
+          Promise.resolve().then(rows).then(resolve, reject),
+      };
+      return query;
+    }),
+    insert: vi.fn(() => {
+      if (!inTransaction) throw new Error('write outside transaction');
+      writes.push('insert');
+      return {
+        values: () => ({ onConflictDoNothing: async () => undefined, onConflictDoUpdate: async () => undefined }),
+      };
+    }),
+    update: vi.fn(() => {
+      if (!inTransaction) throw new Error('write outside transaction');
+      writes.push('update');
+      return { set: () => ({ where: async () => undefined }) };
+    }),
+    transaction: async (run: (tx: unknown) => Promise<void>) => {
+      inTransaction = true;
+      const start = writes.length;
+      try {
+        await run(db);
+      } catch (error) {
+        writes.splice(start);
+        throw error;
+      } finally {
+        inTransaction = false;
+      }
+    },
+  };
+  return { db: db as unknown as ReturnType<typeof createDb>, state, conditions, joins, writes };
+}
+
+function render(expression: unknown) {
+  const sql = expression as { toQuery: (config: unknown) => { sql: string; params: unknown[] } };
+  return sql.toQuery({
+    casing: { getColumnCasing: (column: { name: string }) => column.name },
+    escapeName: (name: string) => `"${name}"`,
+    escapeParam: (index: number) => `$${index + 1}`,
+    escapeString: (value: string) => `'${value}'`,
+  });
+}
+
+afterEach(() => vi.unstubAllEnvs());
+
+describe('database publishing authorization', () => {
+  it('authenticates and rechecks the same active refresh-token session, device and user', async () => {
+    const { db, state, conditions, joins } = database();
+    const deps = createRealtimeDeps(db);
+    expect(await deps.authenticate('synthetic')).toEqual(principal);
+    const session = await deps.openSession(principal, hello);
+    await deps.validateSession(session);
+    const tokenConditions = conditions
+      .filter((entry) => entry.table === schema.deviceRefreshTokens)
+      .map((entry) => render(entry.expression));
+    expect(tokenConditions).toHaveLength(3);
+    expect(joins).toContain(schema.deviceTokens);
+    expect(joins).toContain(schema.users);
+    for (const condition of tokenConditions) {
+      expect(condition.sql).toContain('"expires_at" >');
+      expect(condition.sql).toContain('"consumed_at" is null');
+      expect(condition.sql).toContain('"device_refresh_tokens"."revoked_at" is null');
+      expect(condition.sql).toContain('"device_tokens"."revoked_at" is null');
+    }
+    expect(tokenConditions[0]!.sql).toContain('"token_hash" =');
+    expect(tokenConditions[1]!.sql).toContain('"device_refresh_tokens"."id" =');
+    expect(tokenConditions[1]!.params).toContain(principal.refreshTokenId);
+    expect(tokenConditions[1]!.params).toContain(principal.userId);
+    state.tokenActive = false;
+    expect(await deps.authenticate('synthetic')).toBeNull();
+    await expect(deps.validateSession(session)).rejects.toThrow();
+    state.tokenActive = true;
+    state.tokenOwner = 'another-user';
+    await expect(deps.validateSession(session)).rejects.toThrow();
+  });
+
+  it.each(['expiry', 'revocation'])('closes an established socket after refresh-token %s', async (reason) => {
+    const { db, state, writes } = database();
+    const app = await buildServer({ deps: createRealtimeDeps(db), logger: false, validationIntervalMs: 5_000 });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = app.server.address() as AddressInfo;
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/v1/publish`);
+    try {
+      await once(socket, 'open');
+      const welcome = once(socket, 'message');
+      socket.send(JSON.stringify(hello));
+      expect(JSON.parse((await welcome)[0].toString())).toMatchObject({ type: 'welcome' });
+      if (reason === 'expiry') state.tokenExpiresAt = new Date(Date.now() - 1);
+      else state.tokenRevoked = true;
+      const response = once(socket, 'message');
+      const closed = once(socket, 'close');
+      socket.send(JSON.stringify(final));
+      expect(JSON.parse((await response)[0].toString())).toMatchObject({ type: 'error', fatal: true });
+      expect((await closed)[0]).toBe(4400);
+      expect(writes).toEqual([]);
+    } finally {
+      socket.terminate();
+      await app.close();
+    }
+  });
+
+  it('detects a revoked refresh token while the established socket is idle', async () => {
+    const { db, state } = database();
+    const app = await buildServer({ deps: createRealtimeDeps(db), logger: false, validationIntervalMs: 20 });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = app.server.address() as AddressInfo;
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/v1/publish`);
+    try {
+      await once(socket, 'open');
+      const welcome = once(socket, 'message');
+      socket.send(JSON.stringify(hello));
+      await welcome;
+      const closed = once(socket, 'close');
+      state.tokenRevoked = true;
+      expect((await closed)[0]).toBe(4400);
+    } finally {
+      socket.terminate();
+      await app.close();
+    }
+  });
+
+  it.each([
+    ['owner', (s: ReturnType<typeof database>['state']) => (s.meeting.ownerId = 'someone-else')],
+    ['ended meeting', (s: ReturnType<typeof database>['state']) => (s.meeting.status = 'ended')],
+    ['disabled share', (s: ReturnType<typeof database>['state']) => (s.share.enabled = false)],
+    ['expired share', (s: ReturnType<typeof database>['state']) => (s.share.expiresAt = new Date(Date.now() - 1))],
+    ['revoked token', (s: ReturnType<typeof database>['state']) => (s.tokenActive = false)],
+    ['publish.live', (s: ReturnType<typeof database>['state']) => (s.features[0]!.value = false)],
+    ['share.pin_link', (s: ReturnType<typeof database>['state']) => (s.features[1]!.value = false)],
+  ])('denies %s during admission, validation and before transactional writes', async (_label, deny) => {
+    const { db, state, writes } = database();
+    const deps = createRealtimeDeps(db);
+    const session = await deps.openSession(principal, hello);
+    deny(state);
+    await expect(deps.openSession(principal, hello)).rejects.toThrow();
+    await expect(deps.validateSession(session)).rejects.toThrow();
+    await expect(deps.handleEvents(session, [final])).rejects.toThrow();
+    expect(writes).toEqual([]);
+    expect(session.ackedSeq).toBe(0);
+  });
+
+  it('checks status again under the transaction lock and never writes an ended meeting', async () => {
+    const { db, state, writes } = database();
+    const deps = createRealtimeDeps(db);
+    const session = await deps.openSession(principal, hello);
+    await deps.validateSession(session);
+    state.meeting.status = 'ended';
+    await expect(deps.handleEvents(session, [final])).rejects.toThrow();
+    expect(writes).toEqual([]);
+  });
+
+  it('validates interim and duplicate events in the transaction without writing them', async () => {
+    const { db, state, writes } = database();
+    const deps = createRealtimeDeps(db);
+    const session = await deps.openSession(principal, hello);
+    state.meeting.lastSeq = 1;
+    await deps.handleEvents(session, [final, { type: 'segment.interim', speaker: 0, text: 'synthetic' }]);
+    expect(writes).toEqual([]);
+    state.tokenActive = false;
+    await expect(deps.handleEvents(session, [final])).rejects.toThrow();
+    await expect(
+      deps.handleEvents(session, [{ type: 'segment.interim', speaker: 0, text: 'synthetic' }]),
+    ).rejects.toThrow();
+  });
+
+  it('propagates database failures without writing or advancing the acknowledgement', async () => {
+    const { db, state, writes } = database();
+    const deps = createRealtimeDeps(db);
+    const session = await deps.openSession(principal, hello);
+    state.failTable = schema.meetingShares;
+    await expect(deps.validateSession(session)).rejects.toThrow();
+    await expect(deps.handleEvents(session, [final])).rejects.toThrow();
+    expect(writes).toEqual([]);
+    expect(session.ackedSeq).toBe(0);
+  });
+
+  it('commits writes before updating the in-memory sequence', async () => {
+    const { db, writes } = database();
+    const deps = createRealtimeDeps(db);
+    const session = await deps.openSession(principal, hello);
+    await deps.handleEvents(session, [final]);
+    expect(writes).toEqual(['insert', 'update']);
+    expect(session.ackedSeq).toBe(1);
+  });
+
+  it('rolls back in-flight work when the socket is denied before commit', async () => {
+    const { db, writes } = database();
+    const deps = createRealtimeDeps(db);
+    const session = await deps.openSession(principal, hello);
+    let checks = 0;
+    await expect(deps.handleEvents(session, [final], () => ++checks > 1)).rejects.toThrow();
+    expect(writes).toEqual([]);
+    expect(session.ackedSeq).toBe(0);
+  });
+
+  it('matches effective admin bypass and fails closed on inconsistent role projections', async () => {
+    const { db, state } = database();
+    const deps = createRealtimeDeps(db);
+    state.features.forEach((feature) => (feature.value = false));
+    state.overrides.push({ feature: 'publish.live', value: false, expiresAt: null });
+    state.role = { key: 'admin' };
+    await expect(deps.openSession(principal, hello)).resolves.toBeDefined();
+    state.user.role = 'admin';
+    state.role = { key: 'user' };
+    await expect(deps.openSession(principal, hello)).rejects.toThrow();
+  });
+
+  it('requires an assigned role when role_id reads are enabled and rejects a missing role', async () => {
+    vi.stubEnv('AUTH_ROLE_ID_READ_ENABLED', 'true');
+    const { db, state, conditions } = database();
+    const deps = createRealtimeDeps(db);
+    state.user.roleId = null;
+    await expect(deps.openSession(principal, hello)).rejects.toThrow();
+    state.user.roleId = 'role-id';
+    state.role = null;
+    await expect(deps.openSession(principal, hello)).rejects.toThrow();
+    const roleCondition = conditions.find((entry) => entry.table === schema.roles);
+    expect(render(roleCondition!.expression).sql).toContain('"roles"."id" =');
+  });
+
+  it('rejects a non-admin with a plan named admin and ignores expired feature overrides', async () => {
+    const { db, state } = database();
+    const deps = createRealtimeDeps(db);
+    state.subscription!.code = 'admin';
+    await expect(deps.openSession(principal, hello)).rejects.toThrow();
+    state.subscription!.code = 'pro';
+    state.features[0]!.value = false;
+    state.overrides.push({ feature: 'publish.live', value: true, expiresAt: new Date(Date.now() - 1) });
+    await expect(deps.openSession(principal, hello)).rejects.toThrow();
+  });
+
+  it('rolls back a batch that contains an event after meeting.end', async () => {
+    const { db, writes } = database();
+    const deps = createRealtimeDeps(db);
+    const session = await deps.openSession(principal, hello);
+    await expect(
+      deps.handleEvents(session, [
+        { type: 'meeting.end', seq: 1, endedAt: Date.now() },
+        { ...final, seq: 2 },
+      ]),
+    ).rejects.toThrow();
+    expect(writes).toEqual([]);
+    expect(session.ackedSeq).toBe(0);
+  });
+});

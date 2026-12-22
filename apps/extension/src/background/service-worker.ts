@@ -20,6 +20,7 @@ const STATE_KEY = 'captureState';
 const OFFSCREEN_PATH = 'offscreen/index.html';
 const ACTIVE: CaptureStatus[] = ['starting', 'connecting', 'listening', 'reconnecting'];
 const sharedSegments = new Set<string>();
+let publishFromSeconds = Infinity;
 
 // Opening the panel automatically on action click does NOT grant activeTab (and suppresses
 // action.onClicked), which tabCapture requires. We open the panel ourselves in onClicked instead.
@@ -52,7 +53,18 @@ async function publishWithReconnect(
   session: NonNullable<Awaited<ReturnType<typeof sessionStore.get>>>,
   event: Parameters<typeof publishEvent>[1],
 ) {
-  if (!sharing && hasPublisher(session.id)) await publishEvent(session.id, event).catch(() => undefined);
+  if (!sharing && hasPublisher(session.id)) {
+    try {
+      await publishEvent(session.id, event);
+    } catch {
+      broadcast({
+        type: 'PUBLISH_STATE',
+        sessionId: session.id,
+        connected: false,
+        message: 'Không gửi được nội dung chia sẻ. Hãy thử chia sẻ lại; phiên cục bộ vẫn tiếp tục.',
+      });
+    }
+  }
   if (session.endedAt && hasPublisher(session.id)) await closePublisher(session.id);
 }
 
@@ -215,6 +227,7 @@ async function finishSession(sessionId: string | undefined): Promise<string | un
   const endedAt = before?.endedAt ?? Date.now();
   await sessionStore.update(sessionId, (s) => (s.endedAt ? s : { ...s, endedAt }));
   sharedSegments.clear();
+  publishFromSeconds = Infinity;
   try {
     await endRemoteShare(sessionId);
   } catch {
@@ -227,7 +240,7 @@ async function finishSession(sessionId: string | undefined): Promise<string | un
 let sharing: Promise<BackgroundResponses['SHARE_MEETING']> | undefined;
 let signingOut = false;
 
-async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHARE_MEETING']> {
+async function shareMeeting(sessionId: string, legacyPin?: string): Promise<BackgroundResponses['SHARE_MEETING']> {
   const state = await getState();
   if (!isActive(state) || state.sessionId !== sessionId) return { ok: false, error: 'Chỉ chia sẻ phiên đang ghi.' };
   const auth = await loadExtensionAuth();
@@ -246,8 +259,7 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
       pin: saved.pin,
     };
   }
-  const pin = saved?.pin ?? String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
-  await chrome.storage.session.set({ [key]: { pin, attempted: true } });
+  await chrome.storage.session.set({ [key]: { pin: saved?.pin ?? '', attempted: true } });
   let response: Response;
   try {
     response = await fetch(new URL('/api/extension/share', getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL)), {
@@ -258,7 +270,8 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
         title: session.title,
         sourceLanguage: session.sourceLanguage,
         startedAt: session.startedAt,
-        pin,
+        // Recovery input verifies a hash-only share; new PINs are always chosen by the server.
+        ...(legacyPin ? { legacyPin } : {}),
       }),
       credentials: 'omit',
       cache: 'no-store',
@@ -268,12 +281,31 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
   }
   if (response.status === 401) return { ok: false, error: 'Phiên đăng nhập hết hạn. Hãy đăng nhập lại.' };
   if (response.status === 403) return { ok: false, error: 'Gói hiện tại không có quyền chia sẻ cuộc họp.' };
-  if (!response.ok) return { ok: false, error: 'Không thể tạo chia sẻ. Hãy thử lại.' };
-  const parsed = ExtensionShareResponseSchema.safeParse(await response.json());
+  if (!response.ok && response.status !== 409) return { ok: false, error: 'Không thể tạo chia sẻ. Hãy thử lại.' };
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    return { ok: false, error: 'Máy chủ trả kết quả chia sẻ không hợp lệ.' };
+  }
+  if (response.status === 409) {
+    const code = data && typeof data === 'object' && 'error' in data ? data.error : '';
+    return {
+      ok: false,
+      error:
+        code === 'legacy_pin_required'
+          ? 'Chia sẻ cũ cần PIN gốc. Nhập PIN cũ bên dưới rồi thử lại.'
+          : code === 'invalid_pin'
+            ? 'PIN cũ không đúng. Hãy kiểm tra và thử lại.'
+            : 'Chia sẻ đã kết thúc, bị thu hồi hoặc hết hạn; không thể kích hoạt lại.',
+    };
+  }
+  const parsed = ExtensionShareResponseSchema.safeParse(data);
   if (!parsed.success) return { ok: false, error: 'Máy chủ trả kết quả chia sẻ không hợp lệ.' };
+  const pin = parsed.data.pin;
   await chrome.storage.session.set({ [key]: { pin, slug: parsed.data.slug, attempted: true } });
   try {
-    await connectPublisher(session, parsed.data.meetingId, parsed.data.token, auth.realtimeUrl);
+    await connectPublisher(session, parsed.data.meetingId, auth.accessToken, auth.realtimeUrl);
   } catch {
     return { ok: false, error: 'Không kết nối được realtime. Hãy thử chia sẻ lại.' };
   }
@@ -291,6 +323,8 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
     return { ok: false, error: 'Phiên đã dừng trong khi tạo chia sẻ.' };
   }
   sharedSegments.clear();
+  // Exclude utterances that started before consent, even if STT finalizes or redelivers them later.
+  publishFromSeconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
   return {
     ok: true,
     url: new URL(`/m/${parsed.data.slug}`, getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL)).toString(),
@@ -351,6 +385,7 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
       signingOut = true;
       if (sharing) await sharing;
       sharedSegments.clear();
+      publishFromSeconds = Infinity;
       {
         const state = await getState();
         try {
@@ -362,7 +397,7 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
       return { ok: true };
     case 'SHARE_MEETING':
       if (!sharing) signingOut = false;
-      sharing ??= shareMeeting(msg.sessionId).finally(() => {
+      sharing ??= shareMeeting(msg.sessionId, msg.legacyPin).finally(() => {
         sharing = undefined;
       });
       return sharing;
@@ -401,7 +436,7 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
       return;
     }
     case 'SEGMENT_FINAL': {
-      const eligible = !sharing && hasPublisher(ev.sessionId);
+      const eligible = !sharing && hasPublisher(ev.sessionId) && ev.segment.start >= publishFromSeconds;
       await sessionStore
         .update(ev.sessionId, (s) => applyFinalSegment(s, ev.segment))
         .then((session) => {

@@ -82,7 +82,7 @@ Nested `AGENTS.md` files (`apps/extension/`, `apps/web/`, `packages/entitlements
 - Tests: Vitest next to each workspace in `tests/` (`*.test.ts`); Playwright e2e in `apps/web/e2e` (`*.spec.ts`).
 - Styling: Tailwind v4 utilities + tokens from `packages/ui/src/styles/globals.css`; build reusable components in `packages/ui` (shadcn/ui conventions, `cn()` helper), not inside apps.
 - Commits: Conventional Commits with scopes (`feat(web): …`, `fix(extension): …`), enforced by commitlint.
-- Comments only where intent is non-obvious.
+- **Comments and processing descriptions are required for new or changed logic:** add concise English comments where processing needs clarification, explaining its purpose, business rules, non-obvious steps, constraints and edge cases. Keep comments current; do not merely restate self-explanatory code. Document the overall flow, inputs/outputs and errors in related documentation, and explain the changes and verification in the final response.
 
 ## Agent tooling (Copilot + Codex)
 

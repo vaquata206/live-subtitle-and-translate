@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ requireAdminApiPermission: vi.fn() }));
 vi.mock('../src/lib/auth/admin-api', () => ({ requireAdminApiPermission: mocks.requireAdminApiPermission }));
+vi.mock('../src/lib/auth/server', () => ({ getCurrentUser: async () => actor }));
 
 import { PATCH } from '../src/app/api/admin/users/[id]/role/route';
 
