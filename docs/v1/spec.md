@@ -30,10 +30,20 @@ Sau khi đăng nhập, người dùng vào `/app`, một khu vực quản trị 
 - Chỉ gửi segment phát sinh sau khi thao tác chia sẻ được server chấp nhận; không gửi ngược transcript đã có trước đó trong phiên.
 - Server phải kiểm tra người dùng đã đăng nhập và có cả entitlement `publish.live` và `share.pin_link`. Extension hiển thị thông báo cụ thể nếu chưa đăng nhập hoặc không đủ quyền; không được publish khi bị từ chối. Phiên cục bộ tiếp tục hoạt động.
 - Khi chia sẻ được chấp nhận, server tạo PIN ngẫu nhiên 6–12 chữ số, lưu PIN gốc cùng hash vào DB và trả PIN cùng đường dẫn viewer cho extension hiển thị. Viewer không cần tài khoản nhưng phải nhập PIN hợp lệ.
-- PIN gốc được giữ lại để owner đã xác thực có thể lấy lại, không tự xóa khi kết thúc/thu hồi; thời hạn lưu tối đa và chính sách xóa, kể cả backup, cần được chốt trước rollout. Không triển khai đổi PIN. Với share cũ chỉ có hash, owner cung cấp PIN cũ để server xác thực trước khi lưu PIN gốc; không thể khôi phục PIN từ hash.
+- PIN gốc được giữ lại để owner đã xác thực có thể lấy lại khi share còn hợp lệ, không tự xóa khi kết thúc/thu hồi; thời hạn lưu tối đa và chính sách xóa, kể cả backup, cần được chốt trước rollout. Không có luồng nhập/khôi phục PIN cũ hoặc đổi PIN trong extension, web hay API tạo share. Share chỉ có hash nhưng thiếu PIN gốc bị từ chối, không tự đổi PIN; owner cần bắt đầu cuộc họp mới để chia sẻ.
 - Viewer công khai chỉ đọc nội dung trong thời gian cuộc họp live. Khi phiên kết thúc, viewer từ chối truy cập kể cả khi có đường dẫn và PIN; lịch sử của chủ cuộc họp trên dashboard vẫn theo quyền và retention hiện hành.
 - Quyền phải được kiểm tra phía server tại điểm cấp quyền/tạo chia sẻ và điểm đọc viewer; ẩn hoặc khóa nút ở extension chỉ là UX, không thay thế kiểm soát truy cập.
 - Extension dùng cùng token phiên đăng nhập để gọi API web và xác thực WebSocket realtime, không cấp publisher token riêng. Đăng nhập không tự cho phép gửi nội dung: realtime kiểm tra owner, meeting/share còn live và cả `publish.live` lẫn `share.pin_link` trước khi chấp nhận publish.
+
+### Bổ sung đã chốt: dừng/tiếp tục và màn hình Chia sẻ (chưa triển khai)
+
+- Đang chia sẻ không hiện lại nút **Chia sẻ cuộc họp**; hiện **Dừng chia sẻ**. Dừng là pause, không dừng capture local hoặc kết thúc meeting. Sau xác nhận pause, hiện **Tiếp tục chia sẻ**.
+- Bật/tắt nhiều lần trong cùng capture giữ một meeting, cùng link và PIN. Meeting paused vẫn live, vẫn tính một slot quota hiện tại; không tạo meeting mới hoặc tính tăng số meeting mỗi lần tiếp tục.
+- Resume là thao tác chủ động, server kiểm tra owner/quyền/trạng thái lại; không hồi sinh ended/revoked/expired. Không gửi bù nội dung local trong khoảng paused, kể cả utterance finalize muộn hay bản dịch liên quan.
+- Viewer khi paused vẫn xem snapshot đã chia sẻ với PIN/quyền hợp lệ, có thông báo và dòng log dừng/đóng chia sẻ. Khi resume nhận dữ liệu mới tự động qua SSE; paused khác ended, không thông báo meeting đã kết thúc nếu mới chỉ dừng chia sẻ.
+- Đóng/mở panel không làm mất trạng thái hoặc tự tạo share. Mất kết nối không được coi là pause đã được server xác nhận.
+- QR luôn nằm trên đường dẫn và PIN. URL đầy đủ được xuống dòng ở panel hẹp, không bị che/cắt hoặc cần cuộn ngang; có thể sao chép đúng giá trị.
+- Kết thúc capture/đóng tab capture/logout vẫn kết thúc meeting thật; public viewer sau ended bị từ chối theo PR 11. Kế hoạch và kiểm thử cụ thể ở [PR 10a/10b và PR 11](./tasks.md).
 
 ## Kiến trúc realtime và xem lại cuộc họp
 
@@ -49,15 +59,15 @@ Sau khi đăng nhập, người dùng vào `/app`, một khu vực quản trị 
 ### Luồng kỹ thuật hiện có
 
 1. Người dùng đăng nhập bằng Google trong extension. Web xác minh OAuth ở server, tìm/tạo tài khoản và cấp extension access token; extension giữ token cục bộ. Đăng nhập chưa tạo meeting hoặc gửi transcript.
-2. Khi capture bắt đầu, extension tạo session cục bộ. Người dùng bấm **Chia sẻ cuộc họp** thì extension gọi `POST /api/extension/share` bằng extension access token, gửi `clientMeetingId`, metadata cơ bản và PIN.
-3. API kiểm tra đăng nhập, validate body bằng schema, kiểm tra `publish.live` và `share.pin_link`, rồi trong transaction tìm/tạo meeting live và share. PIN được hash trong DB. API trả `meetingId`, `slug`, publisher token ngẫu nhiên hết hạn sau một giờ và expiry; token được ghi vào bảng `extension_access_tokens`.
-4. Extension kết nối WebSocket tới `apps/realtime` tại `/v1/publish`, rồi gửi `hello` có `protocol`, `clientVersion`, publisher token, `clientMeetingId` và `meetingId`. Server kiểm tra kích thước/frame, JSON/schema, timeout handshake và protocol version; sau đó xác thực token, mở hoặc resume meeting, rồi trả `welcome` cùng `ackedSeq`.
+2. Khi capture bắt đầu, extension tạo session cục bộ. Người dùng bấm **Chia sẻ cuộc họp** thì extension gọi `POST /api/extension/share` bằng token phiên extension, gửi `clientMeetingId` và metadata cơ bản; không nhận PIN từ client.
+3. API qua authentication middleware, validate schema, kiểm tra `publish.live` và `share.pin_link`, rồi trong transaction tìm/tạo meeting live và share. Server sinh PIN, lưu cả hash có salt và PIN gốc; trả chính xác `meetingId`, `slug`, `pin`. Retry cùng owner/client ID giữ meeting/link/PIN; không cấp publisher token riêng hoặc khôi phục PIN cũ.
+4. Extension kết nối WebSocket tới `apps/realtime` tại `/v1/publish`, rồi gửi `hello` có `protocol`, `clientVersion`, token phiên extension, `clientMeetingId` và `meetingId`. Server kiểm tra frame/schema/timeout/version, phiên, owner, meeting/share và cả hai entitlement; trả `welcome` cùng `ackedSeq`. Resume kết nối hiện tại không đồng nghĩa đã có chức năng pause/resume chia sẻ.
 5. Extension đánh số các event bền vững tuần tự. Hiện tại `segment.final`, bản dịch, đổi tên speaker, summary/minutes, đổi metadata và kết thúc meeting được hỗ trợ; `segment.interim` không được lưu bền vững. Client chờ ACK trước khi lưu sequence đã xác nhận vào session cục bộ.
 6. Realtime serialize xử lý event, từ chối sequence gap, bỏ qua sequence đã ghi, và gọi persistence. Persistence khóa meeting, ghi event/cập nhật `lastSeq` trong PostgreSQL transaction; chỉ khi handler hoàn tất server mới gửi ACK. WebSocket hiện chưa fan-out event sang viewer.
 7. Chủ tài khoản xem lịch sử qua `/api/meetings`, chi tiết qua `/api/meetings/{id}` và content qua `/api/meetings/{id}/content`; API áp dụng owner scope, permission và retention.
 8. Viewer công khai gửi PIN tới `POST /api/public/meetings/{slug}/content`; server kiểm tra PIN, rate limit, entitlement và retention rồi trả snapshot một lần. Trang viewer hiện không mở SSE nên không tự nhận event mới.
 
-**Khoảng cách cần xử lý trước khi hoàn tất V1:** hiện API share cấp publisher token riêng và nhận PIN từ extension; realtime xác thực publisher token, còn `openSession` hiện chỉ kiểm tra lại `publish.live`. Cần chuyển cả hai sang token phiên extension dùng chung, yêu cầu meeting/share có owner đúng và kiểm tra cả hai entitlement. Server cần tạo PIN, lưu PIN gốc cùng hash và trả cùng PIN khi retry có cùng `clientMeetingId` và share vẫn live. Viewer SSE, quyền xem ngắn hạn sau khi PIN hợp lệ và chặn public access tuyệt đối khi meeting ended chưa hoàn tất; API hiện có thể cho xem meeting ended nếu share cho phép xem transcript sau họp.
+**Khoảng cách cần xử lý trước khi hoàn tất V1:** PR 10a/10b chưa có, nên hiện chưa có nút dừng chia sẻ độc lập hoặc trạng thái pause bền vững. Viewer SSE, lifecycle log và quyền xem ngắn hạn thuộc PR 11; cần chặn public access tuyệt đối khi meeting ended, kể cả share cũ cho phép xem transcript sau họp. Không coi việc code PR 10 đã có là đã nghiệm thu toàn bộ V1 hoặc đã qua cổng vận hành.
 
 ## Ngoài phạm vi V1
 
