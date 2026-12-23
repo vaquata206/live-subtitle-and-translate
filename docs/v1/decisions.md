@@ -90,6 +90,7 @@ Các quy tắc dưới đây là nghiệp vụ đích; không mô tả chức n�
 - **Dừng chia sẻ** là pause: capture local vẫn chạy, meeting vẫn live. **Tiếp tục chia sẻ** dùng lại cùng meeting, link và PIN; không tăng số meeting. Pause vẫn chiếm một slot meeting live theo quota hiện tại, không đổi định nghĩa thống kê/entitlement.
 - Trạng thái publish active/paused phải tách khỏi meeting live/ended và share enabled/revoked; có revision/epoch chống request hoặc event cũ ghi sau pause/resume. Create/retry không tự resume. Chỉ owner chủ động tiếp tục và phải được kiểm tra quyền lại; ended/revoked/expired không thể bật lại.
 - Hai lệnh HTTP pause/resume mới bắt buộc `revision` nguyên dương lấy từ trạng thái server; thiếu hoặc sai kiểu trả `400`, revision cũ trả `409 stale_revision` và không đổi trạng thái. Extension thiếu revision phải đọc lại trạng thái trước khi gửi, không tự đoán. Hợp đồng WebSocket phiên bản 1/2 không đổi.
+- `POST /api/extension/share/pause` và `/resume` nhận `action`, `clientMeetingId`, `revision`; thành công trả `status` và revision hiện tại. Lặp lệnh ở revision hiện tại là no-op; retry với revision cũ nhận `409` và cần đọc lại `GET /api/extension/share?clientMeetingId=...`, kể cả khi response trước bị mất. GET trả trạng thái meeting/share, revision, slug và PIN cho owner trong cùng snapshot, không cache; share bị thu hồi/hết hạn trả `409`. Pause không yêu cầu entitlement, resume kiểm tra cả hai quyền; lỗi DB trả `500`, không xác nhận thành công.
 - Mỗi lần resume mở mốc chia sẻ mới; không gửi bù transcript, bản dịch hoặc nội dung cục bộ của khoảng paused. Server phải ngăn nội dung từ publisher/revision cũ sau khi đã xác nhận pause, không chỉ ẩn nút ở extension.
 - Khi paused và PIN/quyền còn hợp lệ, viewer được xem snapshot đã chia sẻ trước đó (kể cả mở/reload link), nhưng không nhận nội dung mới. Khi resume, viewer nhận tiếp tự động; không reload hoặc nhập lại PIN nếu quyền xem ngắn hạn còn hợp lệ.
 - Viewer có thông báo và dòng log theo thời gian cho dừng/đóng chia sẻ, tiếp tục và kết thúc thật. Pause hiển thị **Chia sẻ đã tạm dừng/đóng**, không ghi **Cuộc họp đã kết thúc**; ended chỉ dùng khi kết thúc meeting thật. SSE cần nhận lifecycle event cả khi paused; dòng log không được trùng sau reconnect/replay.
@@ -108,10 +109,12 @@ Hai endpoint dùng chung [xử lý PIN](../../apps/web/src/lib/shares/create-sha
    `getExtensionSession`. Hàm này đối chiếu hash token trong DB, thời hạn, trạng thái consumed/revoked
    và thiết bị chưa bị thu hồi. Không hợp lệ trả `401`; handler chỉ nhận actor đã xác thực.
    Cookie phiên web không thay thế Bearer ở endpoint này.
-2. **Kiểm tra đầu vào và quyền:** body phải đúng `ExtensionShareRequestSchema`, gồm
+2. **Kiểm tra quyền và đầu vào:** sau xác thực, `withExtensionAuth` kiểm tra cả `publish.live`
+   và `share.pin_link`, rồi validate body bằng `ExtensionShareRequestSchema`. Body gồm
    `clientMeetingId`, `title`, `sourceLanguage`, `startedAt`; không nhận PIN từ client.
-   `startedAt` là thời gian epoch mili giây. Body sai trả `400 invalid_input`.
-   Cần cả `publish.live` và `share.pin_link`; đăng nhập thành công không đồng nghĩa được chia sẻ.
+   `startedAt` là thời gian epoch mili giây. Thiếu quyền trả `403` trước khi đọc body; khi đủ
+   quyền, body sai trả `400 invalid_input`. Resume dùng cùng thứ tự, còn pause/stop không kiểm tra
+   entitlement. Body và danh sách feature là các tùy chọn độc lập của middleware.
 3. **Transaction và retry:** khóa hàng user bằng `FOR UPDATE`, rồi tìm meeting theo
    `ownerId + clientMeetingId` với khóa meeting. Cả hai endpoint cùng khóa owner trước meeting,
    kể cả khi dùng client meeting ID khác nhau, để kiểm tra quota trước khi tạo meeting.

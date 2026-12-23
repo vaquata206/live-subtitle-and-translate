@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { resolveEntitlements } from '@lst/entitlements';
+import { resolveEntitlements, type Entitlements } from '@lst/entitlements';
 import { schema } from '@lst/db';
+import { ExtensionShareStopSchema } from '@lst/protocol/auth';
 
 const mocks = vi.hoisted(() => ({
   getExtensionSession: vi.fn(),
@@ -25,6 +26,7 @@ import { GET, POST } from '../src/app/api/extension/share/route';
 import { POST as pauseShare } from '../src/app/api/extension/share/pause/route';
 import { POST as resumeShare } from '../src/app/api/extension/share/resume/route';
 import { PUT } from '../src/app/api/meetings/[id]/share/route';
+import { withExtensionAuth } from '../src/lib/auth/api-middleware';
 import { hashSharePin } from '../src/lib/shares/pin';
 
 function request(extra: Record<string, unknown> = {}) {
@@ -38,6 +40,14 @@ function request(extra: Record<string, unknown> = {}) {
       startedAt: 1730000000000,
       ...extra,
     }),
+  });
+}
+
+function controlRequest(action: 'pause' | 'resume', revision = 1) {
+  return new NextRequest(`http://localhost/api/extension/share/${action}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ action, clientMeetingId: 'local-123', revision }),
   });
 }
 
@@ -71,6 +81,121 @@ describe('extension share authorization', () => {
     const response = await POST(request());
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'forbidden', feature });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it('can guard another feature and passes resolved entitlements only when allowed', async () => {
+    const handler = vi.fn(async (_entitlements: Entitlements) => new Response(null, { status: 204 }));
+    const route = withExtensionAuth({ features: ['export.docx'] }, (_, { entitlements }) => handler(entitlements));
+    const input = () =>
+      new Request('http://localhost/api/test', { headers: { authorization: `Bearer ${'T'.repeat(43)}` } });
+    const denied = await route(input());
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'forbidden', feature: 'export.docx' });
+    expect(handler).not.toHaveBeenCalled();
+
+    const entitlements = resolveEntitlements({ code: 'test', features: { 'export.docx': true } });
+    mocks.resolveEffectiveUserEntitlements.mockResolvedValueOnce(entitlements);
+    expect((await route(input())).status).toBe(204);
+    expect(handler).toHaveBeenCalledExactlyOnceWith(entitlements);
+  });
+
+  it('enforces live meeting quota inside the create transaction after the feature guard', async () => {
+    const rows = [[{ id: 'user-id' }], [], [{ value: 2 }]];
+    const queryFor = (values: unknown[]) => {
+      const query = {
+        from: () => query,
+        where: () => query,
+        for: () => query,
+        limit: async () => values,
+        then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(resolve(values)),
+      };
+      return query;
+    };
+    const insert = vi.fn();
+    const tx = { select: () => queryFor(rows.shift() ?? []), insert };
+    mocks.transaction.mockImplementation(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx));
+    const response = await POST(request());
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'forbidden', feature: 'meetings.live_concurrent' });
+    expect(insert).not.toHaveBeenCalled();
+  });
+
+  it('checks entitlements before validating creation and resume input', async () => {
+    mocks.resolveEffectiveUserEntitlements.mockResolvedValue(resolveEntitlements({ code: 'test', features: {} }));
+    expect((await POST(request({ clientMeetingId: '' }))).status).toBe(403);
+    const invalidResume = () =>
+      new NextRequest('http://localhost/api/extension/share/resume', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'resume', clientMeetingId: 'local-123' }),
+      });
+    expect((await resumeShare(invalidResume())).status).toBe(403);
+    mocks.resolveEffectiveUserEntitlements.mockResolvedValue(
+      resolveEntitlements({ code: 'test', features: { 'publish.live': true, 'share.pin_link': true } }),
+    );
+    expect((await POST(request({ clientMeetingId: '' }))).status).toBe(400);
+    expect((await resumeShare(invalidResume())).status).toBe(400);
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it('validates and transforms a body without resolving entitlements', async () => {
+    const bodySchema = ExtensionShareStopSchema.transform((body) => body.clientMeetingId.toUpperCase());
+    const handler = vi.fn(async (_body: string) => new Response(null, { status: 204 }));
+    const route = withExtensionAuth({ body: bodySchema }, (_, { body }) => handler(body));
+    const input = (body: string) =>
+      new Request('http://localhost/api/test', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+        body,
+      });
+    expect((await route(input('{'))).status).toBe(400);
+    expect((await route(input(JSON.stringify({ clientMeetingId: 'local-123' })))).status).toBe(204);
+    expect(handler).toHaveBeenCalledExactlyOnceWith('LOCAL-123');
+    expect(mocks.resolveEffectiveUserEntitlements).not.toHaveBeenCalled();
+  });
+
+  it('authenticates before entitlement and body checks', async () => {
+    mocks.getExtensionSession.mockResolvedValueOnce(null);
+    const response = await POST(request({ clientMeetingId: '' }));
+    expect(response.status).toBe(401);
+    expect(mocks.resolveEffectiveUserEntitlements).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it('does not parse malformed JSON when a required feature is denied', async () => {
+    mocks.resolveEffectiveUserEntitlements.mockResolvedValue(resolveEntitlements({ code: 'test', features: {} }));
+    const invalid = new NextRequest('http://localhost/api/extension/share', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+      body: '{',
+    });
+    expect((await POST(invalid)).status).toBe(403);
+    expect(invalid.bodyUsed).toBe(false);
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pause', 'resume', pauseShare],
+    ['resume', 'pause', resumeShare],
+  ] as const)('rejects the wrong action on the %s endpoint', async (endpoint, action, handler) => {
+    const input = new NextRequest(`http://localhost/api/extension/share/${endpoint}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+      body: JSON.stringify({ action, clientMeetingId: 'local-123', revision: 1 }),
+    });
+    expect((await handler(input)).status).toBe(400);
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['create', () => POST(request())],
+    ['resume', () => resumeShare(controlRequest('resume'))],
+  ] as const)('rejects %s if effective entitlements cannot be resolved', async (_action, execute) => {
+    mocks.resolveEffectiveUserEntitlements.mockResolvedValueOnce(null);
+    const response = await execute();
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'unauthorized' });
     expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
@@ -389,18 +514,22 @@ describe('extension share authorization', () => {
     async (status) => {
       const meetingId = '00000000-0000-4000-8000-000000000001';
       const makeQuery = (rows: unknown[]) => {
-        const query = { from: () => query, where: () => query, limit: async () => rows };
+        const query = { from: () => query, leftJoin: () => query, where: () => query, limit: async () => rows };
         return query;
       };
-      mocks.select.mockReturnValueOnce(makeQuery([{ id: meetingId, status }])).mockReturnValueOnce(
+      mocks.select.mockReturnValueOnce(
         makeQuery([
           {
-            slug: 'abcdefghijklmnop',
-            pinPlain: '012345',
-            enabled: true,
-            status: 'active',
-            revision: 7,
-            expiresAt: null,
+            meetingId,
+            meetingStatus: status,
+            share: {
+              slug: 'abcdefghijklmnop',
+              pinPlain: '012345',
+              enabled: true,
+              status: 'active',
+              revision: 7,
+              expiresAt: null,
+            },
           },
         ]),
       );
@@ -418,8 +547,136 @@ describe('extension share authorization', () => {
         meetingStatus: status,
         revision: 7,
       });
+      expect(response.headers.get('cache-control')).toBe('no-store');
     },
   );
+
+  it('validates status queries with the shared meeting identifier schema', async () => {
+    for (const query of ['', '?clientMeetingId=', `?clientMeetingId=${'a'.repeat(129)}`]) {
+      const response = await GET(
+        new NextRequest(`http://localhost/api/extension/share${query}`, {
+          headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+        }),
+      );
+      expect(response.status).toBe(400);
+    }
+    expect(mocks.select).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pause', pauseShare],
+    ['resume', resumeShare],
+  ] as const)('rejects unauthenticated %s before touching share state', async (action, handler) => {
+    mocks.getExtensionSession.mockResolvedValueOnce(null);
+    expect((await handler(controlRequest(action))).status).toBe(401);
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ 'share.pin_link': true }, 'publish.live'],
+    [{ 'publish.live': true }, 'share.pin_link'],
+  ])('denies resume when %s lacks a required entitlement', async (features, feature) => {
+    mocks.resolveEffectiveUserEntitlements.mockResolvedValue(resolveEntitlements({ code: 'test', features }));
+    const response = await resumeShare(controlRequest('resume'));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'forbidden', feature });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it('allows the owner to pause without resolving entitlements', async () => {
+    const queryFor = (rows: unknown[]) => {
+      const query = { from: () => query, where: () => query, for: () => query, limit: async () => rows };
+      return query;
+    };
+    const update = vi.fn(() => ({ set: () => ({ where: async () => undefined }) }));
+    const tx = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce(queryFor([{ id: 'meeting-id', status: 'live' }]))
+        .mockReturnValueOnce(queryFor([{ status: 'active', revision: 1, enabled: true, expiresAt: null }])),
+      update,
+    };
+    mocks.transaction.mockImplementation(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx));
+    const response = await pauseShare(controlRequest('pause'));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: 'paused', revision: 2 });
+    expect(mocks.resolveEffectiveUserEntitlements).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pause', pauseShare, 'paused'],
+    ['resume', resumeShare, 'active'],
+  ] as const)('treats a repeated %s at the current revision as a no-op', async (action, handler, status) => {
+    const queryFor = (rows: unknown[]) => {
+      const query = { from: () => query, where: () => query, for: () => query, limit: async () => rows };
+      return query;
+    };
+    const update = vi.fn();
+    const tx = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce(queryFor([{ id: 'meeting-id', status: 'live' }]))
+        .mockReturnValueOnce(queryFor([{ status, revision: 2, enabled: true, expiresAt: null }])),
+      update,
+    };
+    mocks.transaction.mockImplementation(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx));
+    const response = await handler(controlRequest(action, 2));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status, revision: 2 });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['create', () => POST(request())],
+    ['resume', () => resumeShare(controlRequest('resume'))],
+  ] as const)('reports %s entitlement lookup failures without logging database payloads', async (_action, execute) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mocks.resolveEffectiveUserEntitlements.mockRejectedValueOnce(new Error('synthetic-sensitive-bound-value'));
+    try {
+      const response = await execute();
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'request_failed' });
+      expect(log).toHaveBeenCalledExactlyOnceWith('Extension entitlement check failed');
+      expect(mocks.transaction).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    ['pause', pauseShare],
+    ['resume', resumeShare],
+  ] as const)('reports a %s transaction failure without claiming success', async (action, handler) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mocks.transaction.mockRejectedValueOnce(new Error('synthetic-sensitive-bound-value'));
+    try {
+      const response = await handler(controlRequest(action));
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'request_failed' });
+      expect(log).toHaveBeenCalledExactlyOnceWith(`Extension share ${action} request failed`);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('reports status lookup failures without logging database payloads', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mocks.select.mockImplementationOnce(() => {
+      throw new Error('synthetic-sensitive-bound-value');
+    });
+    try {
+      const response = await GET(
+        new NextRequest('http://localhost/api/extension/share?clientMeetingId=local-123', {
+          headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+        }),
+      );
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'request_failed' });
+      expect(log).toHaveBeenCalledExactlyOnceWith('Extension share status request failed');
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   it('denies resume missing an entitlement and rejects cross-owner pause', async () => {
     mocks.resolveEffectiveUserEntitlements.mockResolvedValueOnce(

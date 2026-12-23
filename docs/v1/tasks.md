@@ -253,6 +253,8 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 **Tiến độ 10a.1:** Hợp đồng HTTP bắt buộc revision; test protocol 1/2 và test nâng cấp migration `0008` → `0009` trên Neon test đã đạt. Không chạy migration production trong lượt kiểm thử này. Việc ghi lifecycle event bền vững và nghiệm thu luồng đầy đủ thuộc 10a.3–10a.4.
 
+**Tiến độ 10a.2:** API điều khiển và đọc trạng thái đã có; test web và test giao dịch trên Neon test bao phủ quyền, revision, request song song, create/retry khi paused và dữ liệu share không đổi. Kết quả này chưa nghiệm thu ranh giới publish realtime, lifecycle hay UI; không phát hành tính năng trước khi hoàn thành 10a.3–10a.4.
+
 **Test bắt buộc:** owner/cross-owner, chưa đăng nhập, thiếu từng entitlement khi resume, owner vẫn dừng được khi quyền publish vừa bị thu hồi; pause/resume lặp lại và song song, stale request/revision, nhiều publisher và queued/in-flight event; DB lỗi/timeout/mất response; không phát nội dung paused hoặc backfill khi resume; cùng meeting/slug/PIN và đúng số meeting/quota sau nhiều lần bật/tắt; ended/revoked/expired không bị hồi sinh; stop capture/logout khi paused vẫn kết thúc được meeting; upgrade migration và kiểm thử transaction trên PostgreSQL test.
 
 **Dự kiến chạm:** `packages/protocol`, `packages/db` nếu cần migration additive, API extension/share ở web, `apps/realtime`, logic publisher/background extension và tests. Không đổi auth, billing hoặc giá trị entitlement; không thêm service/broker.

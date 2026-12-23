@@ -31,7 +31,9 @@ vi.mock('../../src/lib/auth/entitlements', () => ({
     }),
 }));
 
-import { POST } from '../../src/app/api/extension/share/route';
+import { GET, POST } from '../../src/app/api/extension/share/route';
+import { POST as pauseShare } from '../../src/app/api/extension/share/pause/route';
+import { POST as resumeShare } from '../../src/app/api/extension/share/resume/route';
 import { PUT } from '../../src/app/api/meetings/[id]/share/route';
 import { hashSharePin, verifySharePin } from '../../src/lib/shares/pin';
 
@@ -50,7 +52,26 @@ function share(clientMeetingId: string) {
   );
 }
 
-describe('sharing transactions (local PostgreSQL)', () => {
+function control(action: 'pause' | 'resume', clientMeetingId: string, revision: number) {
+  const handler = action === 'pause' ? pauseShare : resumeShare;
+  return handler(
+    new NextRequest(`http://localhost/api/extension/share/${action}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+      body: JSON.stringify({ action, clientMeetingId, revision }),
+    }),
+  );
+}
+
+function readStatus(clientMeetingId: string) {
+  return GET(
+    new NextRequest(`http://localhost/api/extension/share?clientMeetingId=${encodeURIComponent(clientMeetingId)}`, {
+      headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+    }),
+  );
+}
+
+describe('sharing transactions (PostgreSQL)', () => {
   let temporary: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
   let db: Database;
   beforeAll(async () => {
@@ -116,6 +137,82 @@ describe('sharing transactions (local PostgreSQL)', () => {
     const responses = await Promise.all([share('first'), share('second')]);
     expect(responses.map((response) => response.status).sort()).toEqual([200, 403]);
     expect(await db.select().from(schema.meetings).where(eq(schema.meetings.ownerId, state.userId))).toHaveLength(1);
+  });
+
+  it('serializes competing controls and preserves the paused share across create retries', async () => {
+    state.quota = 1;
+    const created = await (await share('controlled')).json();
+    expect(created).toMatchObject({ status: 'active', revision: 1 });
+
+    const pauses = await Promise.all([control('pause', 'controlled', 1), control('pause', 'controlled', 1)]);
+    expect(pauses.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect(await pauses.find((response) => response.status === 409)!.json()).toEqual({
+      error: 'stale_revision',
+      revision: 2,
+    });
+    expect(await (await readStatus('controlled')).json()).toEqual({
+      ...created,
+      status: 'paused',
+      meetingStatus: 'live',
+      revision: 2,
+    });
+    expect(await (await share('controlled')).json()).toEqual({ ...created, status: 'paused', revision: 2 });
+    expect((await share('another-meeting')).status).toBe(403);
+    expect(await (await control('pause', 'controlled', 2)).json()).toEqual({ status: 'paused', revision: 2 });
+
+    const resumes = await Promise.all([control('resume', 'controlled', 2), control('resume', 'controlled', 2)]);
+    expect(resumes.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect(await resumes.find((response) => response.status === 409)!.json()).toEqual({
+      error: 'stale_revision',
+      revision: 3,
+    });
+    expect((await control('pause', 'controlled', 1)).status).toBe(409);
+    expect(await (await readStatus('controlled')).json()).toEqual({
+      ...created,
+      meetingStatus: 'live',
+      revision: 3,
+    });
+    expect(await (await control('resume', 'controlled', 3)).json()).toEqual({ status: 'active', revision: 3 });
+    const meetings = await db.select().from(schema.meetings).where(eq(schema.meetings.ownerId, state.userId));
+    expect(meetings).toHaveLength(1);
+    const [stored] = await db
+      .select()
+      .from(schema.meetingShares)
+      .where(eq(schema.meetingShares.meetingId, created.meetingId));
+    expect(stored).toMatchObject({ slug: created.slug, pinPlain: created.pin, status: 'active', revision: 3 });
+  });
+
+  it('does not allow another owner or an unavailable share to change state', async () => {
+    const created = await (await share('protected')).json();
+    const ownerId = state.userId;
+    state.userId = randomUUID();
+    expect((await control('pause', 'protected', 1)).status).toBe(409);
+    expect((await control('resume', 'protected', 1)).status).toBe(409);
+    expect((await readStatus('protected')).status).toBe(404);
+    state.userId = ownerId;
+
+    for (const unavailable of [{ enabled: false }, { enabled: true, expiresAt: new Date(1) }]) {
+      await db
+        .update(schema.meetingShares)
+        .set(unavailable)
+        .where(eq(schema.meetingShares.meetingId, created.meetingId));
+      expect((await control('pause', 'protected', 1)).status).toBe(409);
+      expect((await control('resume', 'protected', 1)).status).toBe(409);
+      expect((await readStatus('protected')).status).toBe(409);
+    }
+    await db
+      .update(schema.meetingShares)
+      .set({ enabled: true, expiresAt: null })
+      .where(eq(schema.meetingShares.meetingId, created.meetingId));
+    await db.update(schema.meetings).set({ status: 'ended' }).where(eq(schema.meetings.id, created.meetingId));
+    expect((await control('pause', 'protected', 1)).status).toBe(409);
+    expect((await control('resume', 'protected', 1)).status).toBe(409);
+    expect(await (await readStatus('protected')).json()).toMatchObject({ meetingStatus: 'ended', revision: 1 });
+    const [stored] = await db
+      .select()
+      .from(schema.meetingShares)
+      .where(eq(schema.meetingShares.meetingId, created.meetingId));
+    expect(stored).toMatchObject({ status: 'active', revision: 1 });
   });
 
   it('rejects a hash-only share without changing it and denies another owner', async () => {
