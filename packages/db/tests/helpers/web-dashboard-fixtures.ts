@@ -80,7 +80,8 @@ export async function seedWebDashboardFixtures(databaseUrl: string) {
     );
     const ownerMeeting = meetings.find((meeting) => meeting.title === 'Synthetic PR7 owner meeting');
     const adminMeeting = meetings.find((meeting) => meeting.title === 'Synthetic old admin meeting');
-    if (!ownerMeeting || !adminMeeting) throw new Error('Could not construct meeting fixtures.');
+    const liveAdminMeeting = meetings.find((meeting) => meeting.title === 'Synthetic PR7 admin meeting');
+    if (!ownerMeeting || !adminMeeting || !liveAdminMeeting) throw new Error('Could not construct meeting fixtures.');
     const minutes = {
       title: 'Synthetic minutes',
       date: Date.now(),
@@ -93,7 +94,9 @@ export async function seedWebDashboardFixtures(databaseUrl: string) {
       openQuestions: [],
       nextSteps: [],
     };
-    for (const meeting of [ownerMeeting, adminMeeting]) {
+    // Share validation needs real synthetic content on the live owner meeting,
+    // not only on the ended owner-history fixture.
+    for (const meeting of [ownerMeeting, adminMeeting, liveAdminMeeting]) {
       await client.unsafe(
         `INSERT INTO segments (meeting_id, id, seq, speaker_idx, start_ms, end_ms, text, lang)
          VALUES ($1, 'synthetic-segment', 1, 0, 1000, 2000, 'Synthetic subtitle', 'en')`,

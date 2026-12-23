@@ -147,9 +147,9 @@ nếu không gửi được `meeting.end`, gọi API stop bằng phiên hiện t
 
 ### Runbook PR 10 và cổng rollout
 
-**ROLLOUT BLOCKED:** chính sách PIN/backup đã chốt, nhưng rollback, PostgreSQL integration,
-browser/a11y và kiểm tra vận hành vẫn chưa hoàn tất. Không tự xóa PIN khi ended/revoked và không
-được xem việc code/test hoàn tất là phê duyệt triển khai.
+**ROLLOUT READY:** chính sách PIN/backup đã chốt; PostgreSQL integration, web integration,
+Playwright/a11y, unit/build và pg_dump/pg_restore đã vượt nghiệm thu trên nhánh Neon test.
+Chưa áp migration hoặc triển khai production; không tự xóa PIN khi ended/revoked.
 
 1. Technical owner quản lý backup và restore theo chính sách dữ liệu thường. PIN gốc không có
    thời hạn/xóa riêng; backup giữ tối đa 7 ngày. Không tạo quy trình PIN riêng hoặc xóa PIN trong

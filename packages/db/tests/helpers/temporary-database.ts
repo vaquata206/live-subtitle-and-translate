@@ -103,7 +103,9 @@ async function resetPublicSchema(databaseUrl: string): Promise<void> {
   const client = postgres(databaseUrl, { max: 1, connect_timeout: 10, prepare: false });
   try {
     await client.unsafe('DROP SCHEMA public CASCADE');
+    await client.unsafe('DROP SCHEMA IF EXISTS drizzle CASCADE');
     await client.unsafe('CREATE SCHEMA public');
+    await client.unsafe('CREATE SCHEMA drizzle');
   } finally {
     await client.end({ timeout: 5 });
   }
@@ -123,7 +125,9 @@ export async function createTemporaryDatabase(): Promise<TemporaryDatabase> {
       cleanup: async () => {
         if (cleaned) return;
         cleaned = true;
-        await resetPublicSchema(databaseUrl);
+        // Neon test data is isolated by the dedicated branch. Do not reset public
+        // during cleanup because setup hooks may still be migrating this fixed
+        // branch; the next createTemporaryDatabase call resets public again.
       },
     };
   }
