@@ -157,6 +157,13 @@ body {
   border-color: var(--danger);
 }
 
+.btn:focus-visible,
+.tab:focus-visible,
+.share-details textarea:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 2px;
+}
+
 .btn.icon {
   min-width: 28px;
 }
@@ -411,6 +418,7 @@ body.tab-share .captions-only {
   flex-direction: column;
   align-items: flex-start;
   gap: 12px;
+  min-width: 0;
 }
 
 .share-view h2 {
@@ -428,11 +436,24 @@ body.tab-share .captions-only {
   color: var(--fg-2);
 }
 
+.share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+.share-actions [hidden] {
+  display: none;
+}
+
 .share-output {
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 12px;
   width: 100%;
+  min-width: 0;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -445,13 +466,16 @@ body.tab-share .captions-only {
 
 .share-output canvas {
   flex: none;
-  width: min(40%, 180px);
+  width: min(180px, 100%);
+  max-width: 180px;
   height: auto;
+  aspect-ratio: 1;
   background: #fff;
 }
 
 .share-details {
   min-width: 0;
+  width: 100%;
 }
 
 .share-details label {
@@ -460,7 +484,7 @@ body.tab-share .captions-only {
   font-weight: 600;
 }
 
-.share-details input {
+.share-details textarea {
   width: 100%;
   min-width: 0;
   padding: 5px;
@@ -469,10 +493,40 @@ body.tab-share .captions-only {
   border: 1px solid var(--border);
   border-radius: 4px;
   font: inherit;
+  line-height: 1.35;
+  resize: none;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .share-pin {
   margin: 8px 0 0;
+}
+
+.copy-share-url {
+  margin-top: 6px;
+  width: 100%;
+}
+
+@media (max-width: 300px) {
+  .share-view,
+  .topbar,
+  .toolbar,
+  .tabs {
+    padding-inline: 8px;
+  }
+
+  .share-output {
+    padding: 8px;
+  }
+
+  .share-output canvas {
+    width: 160px;
+  }
+
+  .share-actions .btn {
+    width: 100%;
+  }
 }
 
 /* ---------- Summary tab ---------- */

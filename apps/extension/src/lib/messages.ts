@@ -19,7 +19,11 @@ export type BackgroundRequest =
 export interface BackgroundResponses {
   START_CAPTURE: { ok: true; sessionId: string } | { ok: false; error: string };
   STOP_CAPTURE: { ok: true };
-  GET_STATE: { state: CaptureState; session: Session | null };
+  GET_STATE: {
+    state: CaptureState;
+    session: Session | null;
+    share: { slug: string; pin: string; status: 'active' | 'paused' | 'ended'; revision?: number } | null;
+  };
   LIST_SESSIONS: { sessions: SessionMeta[] };
   GET_SESSION: { session: Session | null };
   DELETE_SESSION: { ok: true };

@@ -33,11 +33,14 @@ const els = {
   jump: $<HTMLButtonElement>('jump'),
   footer: $<HTMLElement>('footer'),
   shareMeeting: $<HTMLButtonElement>('shareMeeting'),
+  pauseShare: $<HTMLButtonElement>('pauseShare'),
+  resumeShare: $<HTMLButtonElement>('resumeShare'),
   shareResult: $<HTMLElement>('shareResult'),
   shareOutput: $<HTMLDivElement>('shareOutput'),
   shareQr: $<HTMLCanvasElement>('shareQr'),
-  shareUrl: $<HTMLInputElement>('shareUrl'),
+  shareUrl: $<HTMLTextAreaElement>('shareUrl'),
   sharePin: $<HTMLElement>('sharePin'),
+  copyShareUrl: $<HTMLButtonElement>('copyShareUrl'),
   accountInfo: $<HTMLElement>('accountInfo'),
   accountLogin: $<HTMLButtonElement>('accountLogin'),
   accountRetry: $<HTMLButtonElement>('accountRetry'),
@@ -62,6 +65,9 @@ let loadingSession = false;
 let bufferedEvents: BroadcastEvent[] = [];
 let prefs: UiPrefs;
 let settings: Settings;
+let shareState: 'none' | 'active' | 'paused' | 'ended' | 'error' | 'creating' | 'pausing' | 'resuming' = 'none';
+let shareLink: { url: string; pin: string } | null = null;
+let shareSessionId: string | null = null;
 const accountPanel = initAccountPanel(els);
 
 const summaryTab = initSummaryTab({
@@ -97,11 +103,14 @@ function renderStatus() {
   els.toggle.textContent = isActive() ? '■ Dừng' : '▶ Bắt đầu';
   els.toggle.classList.toggle('stop', isActive());
   els.toggle.disabled = captureState.status === 'starting';
-  els.shareMeeting.disabled = !isActive() || !captureState.sessionId;
   if (!isActive()) {
     clearShareOutput();
     els.shareResult.textContent = 'Bắt đầu phiên phụ đề để tạo liên kết chia sẻ.';
+  } else if (shareState === 'ended' && shareSessionId !== captureState.sessionId) {
+    shareState = 'none';
+    shareSessionId = null;
   }
+  renderShareControls();
   if (captureState.status === 'error' && captureState.message) showNotice(captureState.message);
   else if (captureState.status === 'reconnecting' && captureState.message) showNotice(captureState.message, 'info');
   else if (captureState.status === 'stopped' && captureState.message) showNotice(captureState.message, 'info');
@@ -142,11 +151,38 @@ function renderFooter() {
 }
 
 function clearShareOutput() {
-  els.shareResult.textContent = '';
   els.shareOutput.hidden = true;
   els.shareUrl.value = '';
   els.sharePin.textContent = '';
   els.shareQr.getContext('2d')?.clearRect(0, 0, els.shareQr.width, els.shareQr.height);
+  shareLink = null;
+}
+
+function renderShareControls() {
+  const activeCapture = isActive() && !!captureState.sessionId;
+  const busy = shareState === 'creating' || shareState === 'pausing' || shareState === 'resuming';
+  els.shareMeeting.hidden = shareState === 'active' || shareState === 'paused' || busy || shareState === 'ended';
+  els.pauseShare.hidden = shareState !== 'active';
+  els.resumeShare.hidden = shareState !== 'paused';
+  els.shareMeeting.disabled = !activeCapture || busy;
+  els.pauseShare.disabled = !activeCapture || busy;
+  els.resumeShare.disabled = !activeCapture || busy;
+  els.shareMeeting.textContent = shareState === 'error' ? 'Thử lại chia sẻ' : 'Chia sẻ cuộc họp';
+  if (shareState === 'active') els.shareResult.textContent = 'Đang chia sẻ cuộc họp.';
+  else if (shareState === 'paused') els.shareResult.textContent = 'Chia sẻ đang tạm dừng.';
+  else if (shareState === 'ended') els.shareResult.textContent = 'Cuộc họp đã kết thúc.';
+}
+
+async function showShareOutput(url: string, pin: string) {
+  shareLink = { url, pin };
+  els.shareUrl.value = url;
+  els.sharePin.textContent = pin;
+  els.shareOutput.hidden = false;
+  try {
+    await QRCode.toCanvas(els.shareQr, url, { width: 180, margin: 2 });
+  } catch {
+    els.shareResult.textContent = 'Đã tạo chia sẻ nhưng không thể tạo mã QR.';
+  }
 }
 
 function speakerColor(speaker: number | null) {
@@ -413,16 +449,30 @@ chrome.runtime.onMessage.addListener((msg: BroadcastEvent & { target?: string })
   switch (msg.type) {
     case 'PUBLISH_STATE':
       if (msg.sessionId === captureState.sessionId) {
-        if (!msg.connected) clearShareOutput();
-        els.shareResult.textContent = msg.connected
-          ? 'Đã kết nối chia sẻ.'
-          : (msg.message ?? 'Kết nối chia sẻ đã đóng.');
+        if (msg.status === 'paused') {
+          shareState = 'paused';
+          shareSessionId = msg.sessionId;
+          els.shareResult.textContent = msg.message ?? 'Chia sẻ đã tạm dừng.';
+        } else if (msg.connected) {
+          shareState = 'active';
+          shareSessionId = msg.sessionId;
+          els.shareResult.textContent = 'Đã kết nối chia sẻ.';
+        } else {
+          shareState = 'error';
+          els.shareResult.textContent = msg.message ?? 'Kết nối chia sẻ đã đóng.';
+        }
+        renderShareControls();
       }
       break;
     case 'CAPTURE_STATE': {
       const prevSession = captureState.sessionId;
       const wasActive = isActive();
       captureState = msg.state;
+      if (msg.state.sessionId && msg.state.sessionId !== prevSession) {
+        shareState = 'none';
+        shareSessionId = null;
+        clearShareOutput();
+      }
       renderStatus();
       if (isActive() && msg.state.sessionId && msg.state.sessionId !== prevSession) {
         hideNotice();
@@ -475,13 +525,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
 els.shareMeeting.addEventListener('click', async () => {
   if (!captureState.sessionId || !isActive()) return;
   clearShareOutput();
+  shareState = 'creating';
+  renderShareControls();
   const shareAuth = accountPanel.getAuth();
   if (!shareAuth || Date.parse(shareAuth.expiresAt) <= Date.now()) {
     els.shareResult.textContent = 'Hãy đăng nhập trong Cài đặt trước khi chia sẻ.';
+    shareState = 'error';
+    renderShareControls();
     return;
   }
   if (!shareAuth.realtimeUrl) {
     els.shareResult.textContent = 'Máy chủ chưa cấu hình kết nối realtime.';
+    shareState = 'error';
+    renderShareControls();
     return;
   }
   let permission: Promise<boolean>;
@@ -494,6 +550,8 @@ els.shareMeeting.addEventListener('click', async () => {
     });
   } catch {
     els.shareResult.textContent = 'Cấu hình kết nối không hợp lệ.';
+    shareState = 'error';
+    renderShareControls();
     return;
   }
   els.shareMeeting.disabled = true;
@@ -501,6 +559,7 @@ els.shareMeeting.addEventListener('click', async () => {
   try {
     if (!(await permission)) {
       els.shareResult.textContent = 'Cần cấp quyền kết nối máy chủ để chia sẻ.';
+      shareState = 'error';
       return;
     }
     const result = await sendToBackground({
@@ -509,20 +568,83 @@ els.shareMeeting.addEventListener('click', async () => {
     });
     if (!result.ok) {
       els.shareResult.textContent = result.error;
+      shareState = 'error';
+      renderShareControls();
       return;
     }
-    els.shareUrl.value = result.url;
-    els.sharePin.textContent = result.pin;
-    els.shareOutput.hidden = false;
-    try {
-      await QRCode.toCanvas(els.shareQr, result.url, { width: 180, margin: 2 });
-    } catch {
-      els.shareResult.textContent = 'Đã tạo chia sẻ nhưng không thể tạo mã QR. Bạn vẫn có thể dùng đường dẫn bên dưới.';
-    }
+    shareState = 'active';
+    shareSessionId = captureState.sessionId;
+    await showShareOutput(result.url, result.pin);
+    renderShareControls();
   } catch {
     els.shareResult.textContent = 'Không thể tạo chia sẻ. Hãy thử lại.';
+    shareState = 'error';
   } finally {
-    els.shareMeeting.disabled = !isActive() || !captureState.sessionId;
+    renderShareControls();
+  }
+});
+
+els.pauseShare.addEventListener('click', async () => {
+  if (!captureState.sessionId || !isActive() || shareState !== 'active') return;
+  shareState = 'pausing';
+  els.shareResult.textContent = 'Đang xác nhận dừng chia sẻ…';
+  renderShareControls();
+  try {
+    const result = await sendToBackground({
+      type: 'PAUSE_SHARE',
+      sessionId: captureState.sessionId,
+    });
+    if (!result.ok) {
+      shareState = 'active';
+      els.shareResult.textContent = result.error;
+    } else {
+      shareState = 'paused';
+      shareSessionId = captureState.sessionId;
+      els.shareResult.textContent = 'Chia sẻ đã tạm dừng.';
+    }
+  } catch {
+    shareState = 'active';
+    els.shareResult.textContent = 'Không thể xác nhận dừng chia sẻ. Hãy thử lại.';
+  } finally {
+    renderShareControls();
+  }
+});
+
+els.resumeShare.addEventListener('click', async () => {
+  if (!captureState.sessionId || !isActive() || shareState !== 'paused') return;
+  shareState = 'resuming';
+  els.shareResult.textContent = 'Đang xác nhận tiếp tục chia sẻ…';
+  renderShareControls();
+  try {
+    const result = await sendToBackground({
+      type: 'RESUME_SHARE',
+      sessionId: captureState.sessionId,
+    });
+    if (!result.ok) {
+      shareState = 'paused';
+      els.shareResult.textContent = result.error;
+    } else {
+      shareState = 'active';
+      shareSessionId = captureState.sessionId;
+      els.shareResult.textContent = 'Chia sẻ đã tiếp tục.';
+    }
+  } catch {
+    shareState = 'paused';
+    els.shareResult.textContent = 'Không thể xác nhận tiếp tục chia sẻ. Hãy thử lại.';
+  } finally {
+    renderShareControls();
+  }
+});
+
+els.copyShareUrl.addEventListener('click', async () => {
+  if (!shareLink) return;
+  try {
+    await navigator.clipboard.writeText(shareLink.url);
+    els.shareResult.textContent = 'Đã sao chép đường dẫn chia sẻ.';
+  } catch {
+    els.shareUrl.focus();
+    els.shareUrl.select();
+    els.shareResult.textContent = 'Chọn và sao chép đường dẫn trong ô bên trên.';
   }
 });
 
@@ -631,10 +753,23 @@ async function init() {
   [prefs, settings] = await Promise.all([loadUiPrefs(), loadSettings()]);
   applyPrefs();
   renderFooter();
-  const { state, session: current } = await sendToBackground({ type: 'GET_STATE' });
+  const { state, session: current, share } = await sendToBackground({ type: 'GET_STATE' });
   captureState = state;
   session = current;
   viewedSessionId = current?.id ?? null;
+  if (share && isActive()) {
+    shareState = share.status === 'ended' ? 'ended' : share.status;
+    shareSessionId = current?.id ?? captureState.sessionId ?? null;
+    if (share.status !== 'ended') {
+      const url = new URL(`/m/${share.slug}`, getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL)).toString();
+      await showShareOutput(url, share.pin);
+    } else {
+      clearShareOutput();
+    }
+  } else if (share) {
+    shareState = 'ended';
+    shareSessionId = current?.id ?? captureState.sessionId ?? null;
+  }
   renderStatus();
   renderTranscript();
   summaryTab.render();

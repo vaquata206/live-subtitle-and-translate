@@ -100,14 +100,18 @@
         <h2>Chia sẻ cuộc họp</h2>
         <p class="muted">Tạo liên kết để người khác xem phụ đề trực tiếp. Máy chủ sẽ xác nhận quyền chia sẻ.</p>
       </div>
-      <button id="shareMeeting" class="btn primary" type="button" disabled>Chia sẻ cuộc họp</button>
+      <div class="share-actions" aria-label="Điều khiển chia sẻ">
+        <button id="shareMeeting" class="btn primary" type="button" disabled>Chia sẻ cuộc họp</button>
+        <button id="pauseShare" class="btn" type="button" hidden>Dừng chia sẻ</button>
+        <button id="resumeShare" class="btn primary" type="button" hidden>Tiếp tục chia sẻ</button>
+      </div>
       <p id="shareResult" class="share-result" role="status" aria-live="polite"></p>
       <div id="shareOutput" class="share-output" hidden>
         <canvas id="shareQr" width="180" height="180" role="img" aria-label="Mã QR mở cuộc họp trực tuyến"></canvas>
         <div class="share-details">
           <label for="shareUrl">Đường dẫn chia sẻ</label>
-          <input id="shareUrl" type="url" readonly />
-          <p class="muted">Chọn đường dẫn để sao chép và gửi cho người tham gia.</p>
+          <textarea id="shareUrl" readonly rows="3" spellcheck="false"></textarea>
+          <button id="copyShareUrl" class="btn copy-share-url" type="button">Sao chép đường dẫn</button>
           <p class="share-pin">Mã PIN: <strong id="sharePin"></strong></p>
         </div>
       </div>

@@ -28,7 +28,8 @@ function waitForMessage(
       }
       if (message.type === 'error') {
         cleanup();
-        reject(new Error('Realtime rejected the event'));
+        const detail = message.message?.trim();
+        reject(new Error(detail ? `Realtime: ${detail}` : `Realtime rejected the event (${message.code})`));
       } else if (predicate(message)) {
         cleanup();
         resolve(message);

@@ -444,8 +444,9 @@ async function resumeShare(sessionId: string): Promise<BackgroundResponses['RESU
   if (stopping || signingOut) return { ok: false, error: 'Phiên đang dừng, không thể tiếp tục chia sẻ.' };
   try {
     await connectPublisher(session, meetingId, auth.accessToken, auth.realtimeUrl);
-  } catch {
-    return { ok: false, error: 'Không kết nối được realtime khi tiếp tục chia sẻ.' };
+  } catch (error) {
+    const detail = error instanceof Error && error.message.startsWith('Realtime:') ? ` ${error.message}` : '';
+    return { ok: false, error: `Không kết nối được realtime khi tiếp tục chia sẻ.${detail}` };
   }
   const latest = await getState();
   if (stopping || signingOut || !isActive(latest) || latest.sessionId !== sessionId) {
@@ -504,8 +505,25 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
     return { ok: false, error: 'Không kết nối được máy chủ chia sẻ. Hãy thử lại.' };
   }
   if (response.status === 401) return { ok: false, error: 'Phiên đăng nhập hết hạn. Hãy đăng nhập lại.' };
-  if (response.status === 403) return { ok: false, error: 'Gói hiện tại không có quyền chia sẻ cuộc họp.' };
-  if (!response.ok && response.status !== 409) return { ok: false, error: 'Không thể tạo chia sẻ. Hãy thử lại.' };
+  if (response.status === 403) {
+    let feature: string | undefined;
+    try {
+      const body = (await response.clone().json()) as { feature?: unknown };
+      feature = typeof body.feature === 'string' ? body.feature : undefined;
+    } catch {
+      // Keep a generic entitlement message if the server response is not JSON.
+    }
+    if (feature === 'publish.live') return { ok: false, error: 'Gói hiện tại thiếu quyền phát cuộc họp lên web.' };
+    if (feature === 'share.pin_link') return { ok: false, error: 'Gói hiện tại thiếu quyền chia sẻ bằng link và PIN.' };
+    if (feature === 'meetings.live_concurrent') {
+      return { ok: false, error: 'Đã đạt giới hạn số cuộc họp phát cùng lúc. Hãy dừng cuộc họp đang chia sẻ.' };
+    }
+    return { ok: false, error: 'Gói hiện tại không có quyền chia sẻ cuộc họp.' };
+  }
+  if (!response.ok && response.status !== 409) {
+    if (response.status === 500) return { ok: false, error: 'Máy chủ chia sẻ đang gặp lỗi. Hãy thử lại.' };
+    return { ok: false, error: 'Không thể tạo chia sẻ. Hãy thử lại.' };
+  }
   let data: unknown;
   try {
     data = await response.json();
@@ -513,6 +531,19 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
     return { ok: false, error: 'Máy chủ trả kết quả chia sẻ không hợp lệ.' };
   }
   if (response.status === 409) {
+    let code: string | undefined;
+    try {
+      const body = (await response.clone().json()) as { error?: unknown };
+      code = typeof body.error === 'string' ? body.error : undefined;
+    } catch {
+      // Preserve the stable conflict message below.
+    }
+    if (code === 'meeting_ended') {
+      return { ok: false, error: 'Cuộc họp này đã kết thúc. Hãy bắt đầu phiên mới để chia sẻ.' };
+    }
+    if (code === 'share_conflict') {
+      return { ok: false, error: 'Chia sẻ không còn nhất quán. Hãy dừng phiên và tạo phiên mới.' };
+    }
     return {
       ok: false,
       error: 'Chia sẻ này không còn khả dụng. Hãy bắt đầu cuộc họp mới để chia sẻ.',
@@ -536,8 +567,9 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
   }
   try {
     await connectPublisher(session, parsed.data.meetingId, auth.accessToken, auth.realtimeUrl);
-  } catch {
-    return { ok: false, error: 'Không kết nối được realtime. Hãy thử chia sẻ lại.' };
+  } catch (error) {
+    const detail = error instanceof Error && error.message.startsWith('Realtime:') ? ` ${error.message}` : '';
+    return { ok: false, error: `Không kết nối được realtime. Hãy thử chia sẻ lại.${detail}` };
   }
   const latest = await getState();
   const currentAuth = await loadExtensionAuth();
@@ -603,7 +635,30 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
         const [latest] = await sessionStore.list();
         session = latest ? await sessionStore.get(latest.id) : null;
       }
-      return { state, session };
+      let share: {
+        slug: string;
+        pin: string;
+        status: 'active' | 'paused' | 'ended';
+        revision?: number;
+      } | null = null;
+      if (state.sessionId) {
+        const key = `share:${state.sessionId}`;
+        const saved = (await chrome.storage.session.get(key))[key] as SavedShare | undefined;
+        if (saved?.slug) {
+          let status: 'active' | 'paused' | 'ended' = saved.status ?? 'active';
+          let revision = saved.revision;
+          const auth = await loadExtensionAuth();
+          if (auth && extensionAuthStatus(auth) === 'signed_in') {
+            const remote = await readShareStatus(state.sessionId, auth.accessToken);
+            if (remote) {
+              status = remote.meetingStatus === 'ended' ? 'ended' : remote.status;
+              revision = remote.revision;
+            }
+          }
+          share = { slug: saved.slug, pin: saved.pin, status, revision };
+        }
+      }
+      return { state, session, share };
     }
     case 'LIST_SESSIONS':
       return { sessions: await sessionStore.list() };

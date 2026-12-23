@@ -146,6 +146,50 @@ describe('explicit sharing service worker flow', () => {
     expect(mocks.publish).not.toHaveBeenCalled();
   });
 
+  it('restores an active or paused share state for a reopened side panel', async () => {
+    storage[`share:${session.id}`] = {
+      pin: '012345',
+      slug: 'abcdefghijklmnop',
+      meetingId,
+      status: 'paused',
+      revision: 4,
+    };
+    fetchMock.mockResolvedValueOnce(statusResponse('paused', 4));
+
+    await expect(request({ type: 'GET_STATE' })).resolves.toMatchObject({
+      state: { status: 'listening', sessionId: session.id },
+      share: { slug: 'abcdefghijklmnop', pin: '012345', status: 'paused', revision: 4 },
+    });
+
+    storage[`share:${session.id}`] = {
+      pin: '012345',
+      slug: 'abcdefghijklmnop',
+      meetingId,
+      status: 'active',
+      revision: 5,
+    };
+    fetchMock.mockResolvedValueOnce(statusResponse('active', 5));
+
+    await expect(request({ type: 'GET_STATE' })).resolves.toMatchObject({
+      share: { status: 'active', revision: 5 },
+    });
+  });
+
+  it('marks a restored share ended instead of offering resume', async () => {
+    storage[`share:${session.id}`] = {
+      pin: '012345',
+      slug: 'abcdefghijklmnop',
+      meetingId,
+      status: 'active',
+      revision: 6,
+    };
+    fetchMock.mockResolvedValueOnce(statusResponse('active', 6, 'ended'));
+
+    await expect(request({ type: 'GET_STATE' })).resolves.toMatchObject({
+      share: { status: 'ended', revision: 6 },
+    });
+  });
+
   it('requires login and an active capture, without affecting local capture', async () => {
     mocks.loadAuth.mockResolvedValueOnce(null);
     expect(await request({ type: 'SHARE_MEETING', sessionId: session.id })).toMatchObject({ ok: false });
@@ -154,6 +198,16 @@ describe('explicit sharing service worker flow', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.connect).not.toHaveBeenCalled();
     expect(session.endedAt).toBeUndefined();
+  });
+
+  it('reports the exact missing sharing entitlement without changing capture', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'forbidden', feature: 'publish.live' }, { status: 403 }));
+    expect(await request({ type: 'SHARE_MEETING', sessionId: session.id })).toEqual({
+      ok: false,
+      error: 'Gói hiện tại thiếu quyền phát cuộc họp lên web.',
+    });
+    expect(mocks.connect).not.toHaveBeenCalled();
+    expect(storage.captureState).toMatchObject({ status: 'listening' });
   });
 
   it.each([401, 403, 409, 500])(

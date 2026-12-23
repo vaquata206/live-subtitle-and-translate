@@ -22,6 +22,7 @@ const sent: Record<string, unknown>[] = [];
 const notify = vi.fn();
 let rejectEvent = false;
 let failWrite = false;
+let rejectHello = false;
 let ackedSeq = 0;
 
 class FakeSocket extends EventTarget {
@@ -38,11 +39,13 @@ class FakeSocket extends EventTarget {
     if (failWrite) throw new Error('synthetic write failure');
     sent.push(message);
     const response =
-      message.type === 'hello'
-        ? { type: 'welcome', meetingId, ackedSeq, serverProtocol: 2 }
-        : rejectEvent
-          ? { type: 'error', code: 'forbidden', message: 'Denied', fatal: true }
-          : { type: 'ack', seq: message.seq };
+      message.type === 'hello' && rejectHello
+        ? { type: 'error', code: 'forbidden', message: 'publishing not authorized', fatal: true }
+        : message.type === 'hello'
+          ? { type: 'welcome', meetingId, ackedSeq, serverProtocol: 2 }
+          : rejectEvent
+            ? { type: 'error', code: 'forbidden', message: 'Denied', fatal: true }
+            : { type: 'ack', seq: message.seq };
     queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(response) })));
   }
   close() {
@@ -57,6 +60,7 @@ describe('publisher consent and lifecycle', () => {
     FakeSocket.instances.length = 0;
     rejectEvent = false;
     failWrite = false;
+    rejectHello = false;
     ackedSeq = 0;
     notify.mockReset();
     vi.stubGlobal('WebSocket', FakeSocket);
@@ -77,6 +81,13 @@ describe('publisher consent and lifecycle', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ type: 'hello', meetingId, token: 'synthetic-session-token' });
     expect(JSON.stringify(sent)).not.toContain('synthetic local content');
+  });
+
+  it('reports the realtime denial reason from the hello handshake', async () => {
+    rejectHello = true;
+    await expect(
+      connectPublisher(session, meetingId, 'synthetic-session-token', 'wss://realtime.example.test/v1/publish'),
+    ).rejects.toThrow('Realtime: publishing not authorized');
   });
 
   it('resumes from the committed sequence supplied by the server, not stale local state', async () => {
