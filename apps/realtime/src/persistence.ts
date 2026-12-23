@@ -15,6 +15,7 @@ const {
   userFeatureOverrides,
   users,
   meetingShares,
+  publisherEventIdentities,
   deviceRefreshTokens,
   deviceTokens,
   roles,
@@ -24,6 +25,15 @@ type Reader = Pick<ReturnType<typeof createDb>, 'select'>;
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
+}
+
+/** Produces a stable identity for a validated publisher event regardless of object key order. */
+function eventDigest(event: Exclude<PublisherEvent, { type: 'segment.interim' }>): string {
+  const canonical = JSON.stringify(event, (_key, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  });
+  return createHash('sha256').update(canonical).digest('hex');
 }
 
 /**
@@ -239,8 +249,23 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           if (ended) throw new PublishDeniedError();
           // Interim text has no durable sequence and must not enter the stored transcript.
           if (event.type === 'segment.interim') continue;
-          // Retries are no-ops; gaps abort the transaction instead of acknowledging missing content.
-          if (event.seq <= lastSeq) continue;
+          const digest = eventDigest(event);
+          if (event.seq <= lastSeq) {
+            // A sequence alone cannot distinguish a retry from another publisher's content.
+            const [existing] = await tx
+              .select({ digest: publisherEventIdentities.digest })
+              .from(publisherEventIdentities)
+              .where(
+                and(
+                  eq(publisherEventIdentities.meetingId, session.meetingId),
+                  eq(publisherEventIdentities.seq, event.seq),
+                ),
+              )
+              .limit(1);
+            if (!existing || existing.digest !== digest) throw new PublishDeniedError();
+            committedSeq = Math.max(committedSeq, event.seq);
+            continue;
+          }
           if (event.seq !== lastSeq + 1) throw new Error('Event sequence gap');
 
           switch (event.type) {
@@ -311,7 +336,8 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
                 .where(eq(meetings.id, session.meetingId));
               break;
           }
-          // Content and its sequence commit together; any later failure rolls back the entire batch.
+          // Identity, content and sequence commit together under the same meeting lock.
+          await tx.insert(publisherEventIdentities).values({ meetingId: session.meetingId, seq: event.seq, digest });
           await tx.update(meetings).set({ lastSeq: event.seq }).where(eq(meetings.id, session.meetingId));
           committedSeq = event.seq;
           lastSeq = event.seq;

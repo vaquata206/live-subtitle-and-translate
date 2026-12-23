@@ -143,6 +143,7 @@ describe('sharing transactions (PostgreSQL)', () => {
     state.quota = 1;
     const created = await (await share('controlled')).json();
     expect(created).toMatchObject({ status: 'active', revision: 1 });
+    await db.update(schema.meetings).set({ lastSeq: 7 }).where(eq(schema.meetings.id, created.meetingId));
 
     const pauses = await Promise.all([control('pause', 'controlled', 1), control('pause', 'controlled', 1)]);
     expect(pauses.map((response) => response.status).sort()).toEqual([200, 409]);
@@ -180,6 +181,38 @@ describe('sharing transactions (PostgreSQL)', () => {
       .from(schema.meetingShares)
       .where(eq(schema.meetingShares.meetingId, created.meetingId));
     expect(stored).toMatchObject({ slug: created.slug, pinPlain: created.pin, status: 'active', revision: 3 });
+    const lifecycle = await db
+      .select()
+      .from(schema.shareLifecycleEvents)
+      .where(eq(schema.shareLifecycleEvents.meetingId, created.meetingId))
+      .orderBy(schema.shareLifecycleEvents.revision);
+    expect(lifecycle.map(({ action, revision, afterSeq }) => ({ action, revision, afterSeq }))).toEqual([
+      { action: 'paused', revision: 2, afterSeq: 7 },
+      { action: 'resumed', revision: 3, afterSeq: 7 },
+    ]);
+    expect(new Set(lifecycle.map((event) => event.id)).size).toBe(2);
+    expect(lifecycle.every((event) => event.at instanceof Date)).toBe(true);
+  });
+
+  it('rolls back a pause when the lifecycle record cannot be inserted', async () => {
+    const created = await (await share('lifecycle-rollback')).json();
+    await db.insert(schema.shareLifecycleEvents).values({
+      meetingId: created.meetingId,
+      revision: 2,
+      action: 'paused',
+      afterSeq: 0,
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect((await control('pause', 'lifecycle-rollback', 1)).status).toBe(500);
+    } finally {
+      log.mockRestore();
+    }
+    const [stored] = await db
+      .select()
+      .from(schema.meetingShares)
+      .where(eq(schema.meetingShares.meetingId, created.meetingId));
+    expect(stored).toMatchObject({ status: 'active', revision: 1, pausedAt: null });
   });
 
   it('does not allow another owner or an unavailable share to change state', async () => {

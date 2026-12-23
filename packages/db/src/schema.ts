@@ -342,6 +342,38 @@ export const meetingShares = pgTable('meeting_shares', {
   updatedAt: updatedAt(),
 });
 
+export const publisherEventIdentities = pgTable(
+  'publisher_event_identities',
+  {
+    meetingId: uuid('meeting_id')
+      .notNull()
+      .references(() => meetings.id, { onDelete: 'cascade' }),
+    seq: bigint('seq', { mode: 'number' }).notNull(),
+    digest: text('digest').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.meetingId, t.seq] })],
+);
+
+export const shareLifecycleEvents = pgTable(
+  'share_lifecycle_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    meetingId: uuid('meeting_id')
+      .notNull()
+      .references(() => meetings.id, { onDelete: 'cascade' }),
+    revision: integer('revision').notNull(),
+    action: text('action').$type<'paused' | 'resumed'>().notNull(),
+    afterSeq: bigint('after_seq', { mode: 'number' }).notNull(),
+    at: timestamp('at', { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    uniqueIndex('share_lifecycle_events_meeting_revision_uidx').on(t.meetingId, t.revision),
+    index('share_lifecycle_events_meeting_order_idx').on(t.meetingId, t.afterSeq, t.revision),
+  ],
+);
+
 export const speakers = pgTable(
   'speakers',
   {

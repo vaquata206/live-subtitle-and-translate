@@ -61,8 +61,8 @@ function fakeDeps() {
     authenticate: async (t) => (t === 'good' ? { userId: 'u1' } : null),
     openSession: async () => ({ meetingId: MEETING, ackedSeq: 2 }),
     validateSession: async () => undefined,
-    handleEvents: async (_s, events) => {
-      stored.push(...events);
+    handleEvents: async (session, events) => {
+      stored.push(...events.filter((event) => event.type === 'segment.interim' || event.seq > session.ackedSeq));
     },
   };
   return { deps, stored };
@@ -98,6 +98,20 @@ describe('realtime publish endpoint', () => {
     c.send({ type: 'ping', at: 5 });
     expect(await c.next()).toEqual({ type: 'pong', at: 5 });
     c.ws.close();
+  });
+
+  it('does not acknowledge an unverifiable replay even if its sequence was previously acknowledged', async () => {
+    const { deps } = fakeDeps();
+    deps.handleEvents = async () => {
+      throw new PublishDeniedError();
+    };
+    const c = connect(await start(deps));
+    await c.open;
+    c.send(hello());
+    await c.next();
+    c.send(final(2));
+    expect(await c.next()).toMatchObject({ type: 'error', code: 'forbidden', fatal: true });
+    expect(await c.closed).toBe(4400);
   });
 
   it('rejects bad tokens, old protocols and events before hello', async () => {

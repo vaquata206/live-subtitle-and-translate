@@ -32,6 +32,7 @@ function database() {
       { key: 'share.pin_link', value: true },
     ],
     overrides: [] as Array<{ feature: string; value: boolean; expiresAt: Date | null }>,
+    identities: new Map<number, string>(),
     failTable: undefined as unknown,
   };
   const conditions: Array<{ table: unknown; expression: unknown }> = [];
@@ -54,6 +55,8 @@ function database() {
         if (table === schema.subscriptions) return state.subscription ? [state.subscription] : [];
         if (table === schema.planFeatures) return state.features;
         if (table === schema.userFeatureOverrides) return state.overrides;
+        if (table === schema.publisherEventIdentities)
+          return Array.from(state.identities.values(), (digest) => ({ digest }));
         throw new Error('unexpected table');
       };
       const query = {
@@ -76,11 +79,15 @@ function database() {
       };
       return query;
     }),
-    insert: vi.fn(() => {
+    insert: vi.fn((table: unknown) => {
       if (!inTransaction) throw new Error('write outside transaction');
       writes.push('insert');
       return {
-        values: () => ({ onConflictDoNothing: async () => undefined, onConflictDoUpdate: async () => undefined }),
+        values: (value: { seq?: number; digest?: string }) => {
+          if (table === schema.publisherEventIdentities && value.seq !== undefined && value.digest !== undefined)
+            state.identities.set(value.seq, value.digest);
+          return { onConflictDoNothing: async () => undefined, onConflictDoUpdate: async () => undefined };
+        },
       };
     }),
     update: vi.fn(() => {
@@ -91,10 +98,12 @@ function database() {
     transaction: async (run: (tx: unknown) => Promise<void>) => {
       inTransaction = true;
       const start = writes.length;
+      const identities = new Map(state.identities);
       try {
         await run(db);
       } catch (error) {
         writes.splice(start);
+        state.identities = identities;
         throw error;
       } finally {
         inTransaction = false;
@@ -227,6 +236,8 @@ describe('database publishing authorization', () => {
     const { db, state, writes } = database();
     const deps = createRealtimeDeps(db);
     const session = await deps.openSession(principal, hello);
+    await deps.handleEvents(session, [final]);
+    writes.length = 0;
     state.meeting.lastSeq = 1;
     await deps.handleEvents(session, [final, { type: 'segment.interim', speaker: 0, text: 'synthetic' }]);
     expect(writes).toEqual([]);
@@ -253,8 +264,30 @@ describe('database publishing authorization', () => {
     const deps = createRealtimeDeps(db);
     const session = await deps.openSession(principal, hello);
     await deps.handleEvents(session, [final]);
-    expect(writes).toEqual(['insert', 'update']);
+    expect(writes).toEqual(['insert', 'insert', 'update']);
     expect(session.ackedSeq).toBe(1);
+  });
+
+  it('rejects conflicting and unverifiable duplicate sequences without acknowledging them', async () => {
+    const { db, state } = database();
+    const deps = createRealtimeDeps(db);
+    const first = await deps.openSession(principal, hello);
+    const second = await deps.openSession(principal, hello);
+    await deps.handleEvents(first, [final]);
+    state.meeting.lastSeq = 1;
+
+    await expect(
+      deps.handleEvents(second, [
+        { seq: 1, type: 'segment.final', segment: { end: 1, start: 0, text: 'synthetic', speaker: 0, id: 's1' } },
+      ]),
+    ).resolves.toBeUndefined();
+    expect(second.ackedSeq).toBe(1);
+    const third = await deps.openSession(principal, hello);
+    await expect(
+      deps.handleEvents(third, [{ ...final, segment: { ...final.segment, text: 'different' } }]),
+    ).rejects.toThrow();
+    state.identities.clear();
+    await expect(deps.handleEvents(third, [final])).rejects.toThrow();
   });
 
   it('rolls back in-flight work when the socket is denied before commit', async () => {

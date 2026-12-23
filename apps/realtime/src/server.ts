@@ -196,11 +196,6 @@ export async function buildServer({
           // Even interim and replayed events must pass current authorization.
           await withTimeout(deps.validateSession(current));
           if (stopped) return;
-          if (msg.type !== 'segment.interim' && msg.seq <= current.ackedSeq) {
-            send({ type: 'ack', seq: current.ackedSeq });
-            if (msg.type === 'meeting.end') finishMeeting();
-            return;
-          }
           await withTimeout(deps.handleEvents(current, [msg], () => stopped));
           if (stopped || msg.type === 'segment.interim') return;
           current.ackedSeq = Math.max(current.ackedSeq, msg.seq);

@@ -407,13 +407,20 @@ describe('extension share authorization', () => {
       return query;
     };
     const update = vi.fn(() => ({ set: () => ({ where: async () => undefined }) }));
+    const insertValues = vi.fn(async () => undefined);
+    const insert = vi.fn(() => ({ values: insertValues }));
     let share = { status: 'active', revision: 1, enabled: true, expiresAt: null };
     const tx = {
       select: vi.fn(() => {
-        const next = share ? (tx.select.mock.calls.length === 1 ? [{ id: meetingId, status: 'live' }] : [share]) : [];
+        const next = share
+          ? tx.select.mock.calls.length === 1
+            ? [{ id: meetingId, status: 'live', lastSeq: 7 }]
+            : [share]
+          : [];
         return makeQuery(next);
       }),
       update,
+      insert,
     };
     mocks.transaction.mockImplementation(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx));
 
@@ -427,6 +434,7 @@ describe('extension share authorization', () => {
     expect(pauseResponse.status).toBe(200);
     expect(await pauseResponse.json()).toEqual({ status: 'paused', revision: 2 });
     expect(update).toHaveBeenCalled();
+    expect(insertValues).toHaveBeenCalledWith({ meetingId, revision: 2, action: 'paused', afterSeq: 7 });
 
     share = { status: 'paused', revision: 2, enabled: true, expiresAt: null };
     tx.select.mockClear();
@@ -443,9 +451,10 @@ describe('extension share authorization', () => {
     const resumeTx = {
       select: vi
         .fn()
-        .mockImplementationOnce(() => makeQuery([{ id: meetingId, status: 'live' }]))
+        .mockImplementationOnce(() => makeQuery([{ id: meetingId, status: 'live', lastSeq: 7 }]))
         .mockImplementationOnce(() => makeQuery([{ status: 'paused', revision: 2, enabled: true, expiresAt: null }])),
       update,
+      insert,
     };
     mocks.transaction.mockImplementation(async (fn: (value: typeof resumeTx) => Promise<unknown>) => fn(resumeTx));
     const resumeResponse = await resumeShare(
@@ -457,6 +466,7 @@ describe('extension share authorization', () => {
     );
     expect(resumeResponse.status).toBe(200);
     expect(await resumeResponse.json()).toEqual({ status: 'active', revision: 3 });
+    expect(insertValues).toHaveBeenCalledWith({ meetingId, revision: 3, action: 'resumed', afterSeq: 7 });
   });
 
   it.each([
@@ -592,15 +602,45 @@ describe('extension share authorization', () => {
     const tx = {
       select: vi
         .fn()
-        .mockReturnValueOnce(queryFor([{ id: 'meeting-id', status: 'live' }]))
+        .mockReturnValueOnce(queryFor([{ id: 'meeting-id', status: 'live', lastSeq: 0 }]))
         .mockReturnValueOnce(queryFor([{ status: 'active', revision: 1, enabled: true, expiresAt: null }])),
       update,
+      insert: () => ({ values: async () => undefined }),
     };
     mocks.transaction.mockImplementation(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx));
     const response = await pauseShare(controlRequest('pause'));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: 'paused', revision: 2 });
     expect(mocks.resolveEffectiveUserEntitlements).not.toHaveBeenCalled();
+  });
+
+  it('reports lifecycle insertion errors instead of claiming the transition succeeded', async () => {
+    const queryFor = (rows: unknown[]) => {
+      const query = { from: () => query, where: () => query, for: () => query, limit: async () => rows };
+      return query;
+    };
+    const tx = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce(queryFor([{ id: 'meeting-id', status: 'live', lastSeq: 0 }]))
+        .mockReturnValueOnce(queryFor([{ status: 'active', revision: 1, enabled: true, expiresAt: null }])),
+      update: () => ({ set: () => ({ where: async () => undefined }) }),
+      insert: () => ({
+        values: async () => {
+          throw new Error('private database details');
+        },
+      }),
+    };
+    mocks.transaction.mockImplementation(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const response = await pauseShare(controlRequest('pause'));
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'request_failed' });
+      expect(log).toHaveBeenCalledExactlyOnceWith('Extension share pause request failed');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it.each([

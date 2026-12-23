@@ -131,6 +131,48 @@ describe('PR10a.1 share state upgrade (integration)', () => {
   });
 });
 
+describe('PR10a.3 event identity upgrade (integration)', () => {
+  it('preserves existing share state and sequences without inventing legacy identities', async () => {
+    const temporary = await createTemporaryDatabase();
+    const client = postgres(temporary.url, { max: 1, prepare: false });
+    let subset: Awaited<ReturnType<typeof createMigrationFolderThrough>> | undefined;
+    try {
+      await client.unsafe(readFileSync(resolve(import.meta.dirname, '../sql/000_extensions.sql'), 'utf8'));
+      subset = await createMigrationFolderThrough(resolve(import.meta.dirname, '../drizzle'), '0009_cooing_microchip');
+      const db = drizzle(client);
+      await migrate(db, { migrationsFolder: subset.folder });
+      await client.unsafe(
+        "INSERT INTO users (id, email) VALUES ('00000000-0000-4000-8000-000000000101', 'synthetic-upgrade@example.test')",
+      );
+      await client.unsafe(
+        `INSERT INTO meetings (id, owner_id, title, started_at, last_seq)
+         VALUES ('00000000-0000-4000-8000-000000000102', '00000000-0000-4000-8000-000000000101', 'Synthetic', now(), 12)`,
+      );
+      await client.unsafe(
+        `INSERT INTO meeting_shares (meeting_id, slug, status, revision, paused_at)
+         VALUES ('00000000-0000-4000-8000-000000000102', 'synthetic-upgrade', 'paused', 4, now())`,
+      );
+      const query = `SELECT m.last_seq, s.status, s.revision, s.paused_at
+                     FROM meetings m JOIN meeting_shares s ON s.meeting_id = m.id`;
+      const before = await client.unsafe(query);
+      await migrate(db, { migrationsFolder: resolve(import.meta.dirname, '../drizzle') });
+      expect(await client.unsafe(query)).toEqual(before);
+      expect(await client.unsafe('SELECT * FROM publisher_event_identities')).toHaveLength(0);
+      expect(await client.unsafe('SELECT * FROM share_lifecycle_events')).toHaveLength(0);
+    } finally {
+      try {
+        await client.end({ timeout: 5 });
+      } finally {
+        try {
+          await subset?.cleanup();
+        } finally {
+          await temporary.cleanup();
+        }
+      }
+    }
+  });
+});
+
 describe('database migrations (integration)', () => {
   let temporaryDatabase: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
   let client: ReturnType<typeof postgres> | undefined;

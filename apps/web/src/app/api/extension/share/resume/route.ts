@@ -11,7 +11,7 @@ export const POST = withExtensionAuth(
     try {
       const result = await db.transaction(async (tx) => {
         const [meeting] = await tx
-          .select({ id: schema.meetings.id, status: schema.meetings.status })
+          .select({ id: schema.meetings.id, status: schema.meetings.status, lastSeq: schema.meetings.lastSeq })
           .from(schema.meetings)
           .where(
             and(eq(schema.meetings.ownerId, actor.userId), eq(schema.meetings.clientMeetingId, body.clientMeetingId)),
@@ -46,6 +46,13 @@ export const POST = withExtensionAuth(
           .update(schema.meetingShares)
           .set({ status: 'active', revision, pausedAt: null })
           .where(eq(schema.meetingShares.meetingId, meeting.id));
+        // The meeting lock makes afterSeq a durable boundary relative to publisher commits.
+        await tx.insert(schema.shareLifecycleEvents).values({
+          meetingId: meeting.id,
+          revision,
+          action: 'resumed',
+          afterSeq: meeting.lastSeq,
+        });
         return { code: 'ok' as const, revision };
       });
 

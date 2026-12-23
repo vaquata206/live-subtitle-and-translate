@@ -237,12 +237,28 @@ SSE/fan-out/replay trong kiến trúc đích bên trên thuộc PR 11, chưa đ�
    share enabled/chưa hết hạn và entitlement trước event, kể cả duplicate/interim; khi idle
    kiểm tra mỗi 5 giây. DB lỗi/timeout thì fail closed, không chờ event kế tiếp để thu hồi.
    Trong transaction, khóa hàng meeting để tuần tự hóa các writer.
-   Sequence đã ghi được bỏ qua; sequence bị hổng làm rollback. Nội dung và `lastSeq` commit cùng nhau,
-   chỉ sau đó mới cập nhật sequence trong bộ nhớ và ACK. Interim không lưu bền và không ACK.
+   Sequence đã ghi chỉ được ACK lại nếu nhận dạng event trùng; sequence bị hổng, trùng khác nội dung
+   hoặc không có dữ liệu đối chiếu làm rollback và đóng socket. Sau đó client cần kết nối lại để lấy
+   `lastSeq` chuẩn; event cũ trước migration không có dữ liệu đối chiếu và không được ACK mù.
+   Nội dung, nhận dạng event và `lastSeq` commit cùng nhau, chỉ sau đó mới cập nhật sequence trong bộ nhớ
+   và ACK. Interim không lưu bền và không ACK.
    Segment đổi offset giây thành mili giây; translation, speaker và summary dùng upsert theo khóa tương ứng.
 4. Denial hoặc lỗi kiểm tra trả lỗi fatal và đóng socket; event đã xếp hàng không được tiếp tục
    ghi sau khi kết nối bị deny. `meeting.end` được commit, ACK rồi đóng kết nối.
    Không log payload, token/PIN hoặc raw database error.
+
+Pause/resume khóa meeting trước share, cập nhật revision và ghi lifecycle trong cùng transaction với
+ID, thời gian DB và `afterSeq` là `lastSeq` dưới khóa. Cùng meeting, thứ tự hợp nhất là content theo
+sequence, rồi các lifecycle có `afterSeq` bằng sequence đó theo revision, tiếp theo là content sequence
+kế tiếp. Nhiều lifecycle có thể cùng `afterSeq`; không dùng timestamp làm khóa sắp xếp. PR 11 phải
+dùng thứ tự này và ID lifecycle để replay/loại trùng; hiện chưa có cơ chế replay/fan-out.
+Migration không tạo lifecycle giả cho trạng thái trước đó; viewer tương lai phải lấy trạng thái hiện tại
+từ snapshot khi không có lịch sử lifecycle, không suy diễn lịch sử từ revision.
+
+Nhận dạng event là digest của JSON đã chuẩn hóa thứ tự key, dùng để kiểm tra retry chứ không phải
+event log replay. Digest có thể phản ánh nội dung nhạy cảm: bảo vệ như dữ liệu meeting, không log,
+giữ theo vòng đời meeting và xóa theo cascade khi meeting bị xóa. Lifecycle cũng xóa theo meeting.
+Chính sách replay 24 giờ ở trên vẫn áp dụng cho event log có payload sẽ được triển khai ở PR 11.
 
 **Chưa có:** event log replay 24 giờ và SSE/fan-out. Khoảng 5 giây là lịch kiểm tra idle,
 timeout kiểm tra/lưu là 5 giây; thu hồi idle có thể cần gần 10 giây cộng độ trễ scheduler,

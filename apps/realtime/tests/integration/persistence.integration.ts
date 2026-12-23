@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, eq, schema, type Database } from '@lst/db';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createDb, eq, schema, sql, type Database } from '@lst/db';
 import { PROTOCOL_VERSION } from '@lst/protocol';
 import {
   createTemporaryDatabase,
@@ -84,17 +84,104 @@ describe('realtime PostgreSQL persistence', () => {
     expect(segments[0]).toMatchObject({ id: 'synthetic-1', seq: 1 });
     expect(session.ackedSeq).toBe(1);
 
-    await db.update(schema.meetingShares).set({ enabled: false }).where(eq(schema.meetingShares.meetingId, meetingId));
-    await expect(deps.validateSession(session)).rejects.toThrow();
-    await expect(
+    const competing = await deps.openSession(principal, {
+      type: 'hello',
+      protocol: PROTOCOL_VERSION,
+      clientVersion: 'test',
+      token,
+      meetingId,
+    });
+    const competingEvents = ['synthetic-a', 'synthetic-b'].map(
+      (id) =>
+        ({
+          type: 'segment.final',
+          seq: 2,
+          segment: { id, speaker: null, text: 'Synthetic content', start: 1, end: 2 },
+        }) as const,
+    );
+    const results = await Promise.allSettled([
+      deps.handleEvents(session, [competingEvents[0]!]),
+      deps.handleEvents(competing, [competingEvents[1]!]),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    const stored = await db.select().from(schema.segments).where(eq(schema.segments.meetingId, meetingId));
+    expect(stored).toHaveLength(2);
+    expect(stored.filter((segment) => segment.seq === 2)).toHaveLength(1);
+
+    let unlock!: () => void;
+    let locked!: (pid: number) => void;
+    const lockAcquired = new Promise<number>((resolve) => (locked = resolve));
+    const releaseLock = new Promise<void>((resolve) => (unlock = resolve));
+    const pause = db.transaction(async (tx) => {
+      await tx.select().from(schema.meetings).where(eq(schema.meetings.id, meetingId)).for('update');
+      const [backend] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+      if (!backend) throw new Error('Could not determine the lock holder');
+      locked(backend.pid);
+      await releaseLock;
+      await tx
+        .update(schema.meetingShares)
+        .set({ status: 'paused', revision: 2 })
+        .where(eq(schema.meetingShares.meetingId, meetingId));
+    });
+    const lockHolder = await lockAcquired;
+    const queued = expect(
       deps.handleEvents(session, [
         {
           type: 'segment.final',
-          seq: 2,
+          seq: 3,
+          segment: { id: 'queued', speaker: null, text: 'Synthetic', start: 2, end: 3 },
+        },
+      ]),
+    ).rejects.toThrow();
+    try {
+      await vi.waitFor(
+        async () => {
+          const [result] = await db.execute<{ waiting: boolean }>(
+            sql`select exists (select 1 from pg_stat_activity where ${lockHolder} = any(pg_blocking_pids(pid))) as waiting`,
+          );
+          expect(result?.waiting).toBe(true);
+        },
+        { timeout: 10_000, interval: 100 },
+      );
+    } finally {
+      unlock();
+      await pause;
+    }
+    await queued;
+    await expect(
+      deps.handleEvents(session, [{ type: 'segment.interim', speaker: null, text: 'Synthetic' }]),
+    ).rejects.toThrow();
+
+    await db
+      .update(schema.meetingShares)
+      .set({ status: 'active', revision: 3 })
+      .where(eq(schema.meetingShares.meetingId, meetingId));
+    await expect(deps.handleEvents(session, [competingEvents[0]!])).rejects.toThrow();
+    const resumed = await deps.openSession(principal, {
+      type: 'hello',
+      protocol: PROTOCOL_VERSION,
+      clientVersion: 'test',
+      token,
+      meetingId,
+    });
+    expect(resumed.ackedSeq).toBe(2);
+    await deps.handleEvents(resumed, [
+      { type: 'segment.final', seq: 3, segment: { id: 'resumed', speaker: null, text: 'Synthetic', start: 3, end: 4 } },
+    ]);
+    expect(resumed.ackedSeq).toBe(3);
+
+    await db.update(schema.meetingShares).set({ enabled: false }).where(eq(schema.meetingShares.meetingId, meetingId));
+    await expect(deps.validateSession(resumed)).rejects.toThrow();
+    await expect(
+      deps.handleEvents(resumed, [
+        {
+          type: 'segment.final',
+          seq: 4,
           segment: { id: 'synthetic-2', speaker: null, text: 'Synthetic content', start: 1, end: 2 },
         },
       ]),
     ).rejects.toThrow();
-    expect(await db.select().from(schema.segments).where(eq(schema.segments.meetingId, meetingId))).toHaveLength(1);
+    expect(await db.select().from(schema.segments).where(eq(schema.segments.meetingId, meetingId))).toHaveLength(3);
   });
 });
