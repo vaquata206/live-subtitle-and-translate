@@ -1,11 +1,25 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "ui": "stream",
-  "globalDependencies": ["packages/config/tsconfig/*.json"],
+  "globalDependencies": ["packages/config/tsconfig/*.json", ".env.local", "scripts/*.mjs"],
+  "globalPassThroughEnv": [
+    "DATABASE_URL",
+    "DATABASE_URL_UNPOOLED",
+    "AUTH_*",
+    "APP_*",
+    "REDIS_URL",
+    "SMTP_URL",
+    "HOST",
+    "PORT",
+    "REALTIME_PORT",
+    "LOG_LEVEL",
+    "DEEPGRAM_API_KEY",
+    "OPENAI_API_KEY"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "env": ["NEXT_PUBLIC_APP_URL"],
+      "env": ["NEXT_PUBLIC_*", "VITE_*"],
       "outputs": ["dist/**", ".next/**", "!.next/cache/**", "storybook-static/**"]
     },
     "typecheck": {
@@ -16,6 +30,7 @@
       "outputs": []
     },
     "dev": {
+      "env": ["NEXT_PUBLIC_*", "VITE_*"],
       "cache": false,
       "persistent": true
     }

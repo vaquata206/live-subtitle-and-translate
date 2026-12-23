@@ -47,6 +47,12 @@ describe('temporary database connection guard', () => {
     ).toThrow('cannot be the production branch ID');
   });
 
+  it('requires the production branch ID before using a Neon test branch', () => {
+    expect(() => parseNeonTestBranch('postgresql://ep-example.neon.tech/neondb', 'br-test', undefined)).toThrow(
+      'NEON_PRODUCTION_BRANCH_ID',
+    );
+  });
+
   it('rejects a pooled Neon endpoint', () => {
     expect(() =>
       parseNeonTestBranch('postgresql://user:password@ep-example-pooler.neon.tech/neondb', 'br-test', 'br-production'),

@@ -32,7 +32,7 @@ $env:VITE_WEB_APP_URL = "http://localhost:3000"
 pnpm --filter @lst/extension build
 ```
 
-`VITE_WEB_APP_URL` phải là origin public của web app (ví dụ `http://localhost:3000` khi phát triển); biến này được nhúng vào extension lúc build, không phải secret. `.env.example` có sẵn giá trị localhost cho môi trường phát triển; với production, đặt biến thành origin HTTPS thật trước khi build. Nếu build khi thiếu biến, extension sẽ báo lỗi cấu hình khi đăng nhập. Sau khi đổi biến, build lại extension rồi bấm **Reload** tại `chrome://extensions`.
+`VITE_WEB_APP_URL` phải là origin public của web app (ví dụ `http://localhost:3000` khi phát triển); biến này được nhúng vào extension lúc build, không phải secret. Sao chép `.env.example` thành `.env.local` ở gốc repo để dùng giá trị localhost; với production, đặt biến thành origin HTTPS thật trước khi build. Biến trong terminal được ưu tiên. Nếu build khi thiếu biến, extension sẽ báo lỗi cấu hình khi đăng nhập. Sau khi đổi biến, build lại extension rồi bấm **Reload** tại `chrome://extensions`.
 
 Trong môi trường web app, cấu hình `AUTH_GOOGLE_EXTENSION_ID` theo ID extension hiển thị tại `chrome://extensions`. Thêm callback server-side `<NEXT_PUBLIC_APP_URL>/api/auth/extension/google/callback` vào **Authorized redirect URIs** của OAuth client trong Google Cloud, giữ cả callback đăng nhập web hiện có. Với `NEXT_PUBLIC_APP_URL=http://localhost:3000`, URI chính xác là `http://localhost:3000/api/auth/extension/google/callback`; production dùng HTTPS. `AUTH_GOOGLE_EXTENSION_ID` được dùng để allowlist callback extension. Ví dụ biến public cho build và server: `VITE_WEB_APP_URL=http://localhost:3000`, `AUTH_GOOGLE_EXTENSION_ID=<extension-id>`.
 

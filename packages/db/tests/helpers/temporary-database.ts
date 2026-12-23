@@ -73,7 +73,10 @@ export function parseNeonTestBranch(
   if (!/^br-[a-zA-Z0-9-]+$/.test(branchId)) {
     throw new Error('NEON_TEST_BRANCH_ID must be a valid Neon branch ID.');
   }
-  if (productionBranchId && branchId === productionBranchId) {
+  if (!productionBranchId || !/^br-[a-zA-Z0-9-]+$/.test(productionBranchId)) {
+    throw new Error('NEON_PRODUCTION_BRANCH_ID must be a valid Neon branch ID.');
+  }
+  if (branchId === productionBranchId) {
     throw new Error('NEON_TEST_BRANCH_ID cannot be the production branch ID.');
   }
 
@@ -118,16 +121,23 @@ export async function createTemporaryDatabase(): Promise<TemporaryDatabase> {
       process.env.NEON_TEST_BRANCH_ID,
       process.env.NEON_PRODUCTION_BRANCH_ID,
     ).toString();
-    await resetPublicSchema(databaseUrl);
+    const lockClient = postgres(databaseUrl, { max: 1, connect_timeout: 10, prepare: false });
+    try {
+      const [lock] = await lockClient`SELECT pg_try_advisory_lock(1279874132, 1) AS acquired`;
+      if (!lock?.acquired) throw new Error('The Neon test database is already in use by another test run.');
+      await resetPublicSchema(databaseUrl);
+    } catch (error) {
+      await lockClient.end({ timeout: 5 });
+      throw error;
+    }
     let cleaned = false;
     return {
       url: databaseUrl,
       cleanup: async () => {
         if (cleaned) return;
         cleaned = true;
-        // Neon test data is isolated by the dedicated branch. Do not reset public
-        // during cleanup because setup hooks may still be migrating this fixed
-        // branch; the next createTemporaryDatabase call resets public again.
+        // Closing the session releases the advisory lock without deleting test data.
+        await lockClient.end({ timeout: 5 });
       },
     };
   }

@@ -13,9 +13,11 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:integration:local": "node --env-file=../../.env.test.local --import ./tests/helpers/require-local-provider.mjs ./node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts",
+    "test:integration:neon": "node --env-file=../../.env.test.local --import ./tests/helpers/require-neon-provider.mjs ./node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx src/migrate.ts",
-    "db:studio": "drizzle-kit studio"
+    "db:migrate": "node --import ../../scripts/load-local-env.mjs ./node_modules/tsx/dist/cli.mjs src/migrate.ts",
+    "db:studio": "node --import ../../scripts/load-local-env.mjs ./node_modules/drizzle-kit/bin.cjs studio"
   },
   "dependencies": {
     "@lst/entitlements": "workspace:*",

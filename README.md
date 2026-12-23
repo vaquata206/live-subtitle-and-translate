@@ -35,13 +35,33 @@ corepack enable pnpm --install-directory "$env:USERPROFILE\.corepack-shims"
 $env:PATH = "$env:USERPROFILE\.corepack-shims;$env:PATH"
 
 pnpm install
-Copy-Item .env.example .env        # sửa giá trị nếu cần
+Copy-Item .env.example .env.local  # sửa giá trị nếu cần
+Copy-Item .env.test.example .env.test.local # chỉ cần cho integration/E2E test
 pnpm infra:up                      # Postgres, Redis, Mailpit (http://localhost:8025), MinIO
 pnpm --filter @lst/db db:migrate   # tạo bảng + đồng bộ danh mục tính năng + gói Free
 pnpm dev                           # chạy song song web (:3000), realtime (:4000), worker, extension (watch)
 ```
 
-Khi phát triển, realtime nạp `apps/realtime/.env.local` nếu có; `DATABASE_URL` đã đặt trong terminal được ưu tiên. Để dùng Neon, đặt URL kết nối pooled của cùng cơ sở dữ liệu với web trong tệp này. Khi triển khai, cung cấp `DATABASE_URL` qua môi trường chạy.
+### Cấu hình môi trường
+
+Quản lý cấu hình phát triển trong `.env.local` ở gốc (không commit); cấu hình test nằm riêng trong `.env.test.local`. Giá trị đã đặt trong môi trường terminal luôn được ưu tiên. Khởi động lại service sau khi sửa file. Các lệnh `start` khi triển khai không nạp file local: hệ thống triển khai phải cấp biến môi trường trực tiếp.
+
+| Thành phần                   | File local / cách nạp                     | Biến chính                                                                                                                     |
+| ---------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Web (`dev`, `build`)         | `.env.local` gốc qua loader               | `DATABASE_URL`, các biến web được liệt kê bên dưới, `REDIS_URL`, `SMTP_URL`, `LOG_LEVEL`, `DEEPGRAM_API_KEY`, `OPENAI_API_KEY` |
+| Realtime (`dev`)             | `.env.local` gốc qua loader               | `DATABASE_URL`, `AUTH_ROLE_ID_READ_ENABLED`, `HOST`, `REALTIME_PORT` (ánh xạ thành `PORT`), `LOG_LEVEL`                        |
+| Worker (`dev`)               | `.env.local` gốc qua loader               | `REDIS_URL`                                                                                                                    |
+| Migration (`db:migrate`)     | `.env.local` gốc qua loader               | `DATABASE_URL_UNPOOLED`; dùng `DATABASE_URL` nếu chưa đặt URL direct                                                           |
+| Drizzle Studio (`db:studio`) | `.env.local` gốc qua loader               | `DATABASE_URL`                                                                                                                 |
+| Extension (`dev`, `build`)   | Vite đọc `.env.local` gốc                 | `VITE_WEB_APP_URL` (public, nhúng lúc build)                                                                                   |
+| Integration / app E2E Neon   | `.env.test.local` gốc qua script `:neon`  | `DB_TEST_PROVIDER`, `NEON_TEST_DATABASE_URL`, `NEON_TEST_BRANCH_ID`, `NEON_PRODUCTION_BRANCH_ID`                               |
+| Integration / app E2E local  | `.env.test.local` gốc qua script `:local` | `DB_TEST_ADMIN_URL`, tùy chọn `DB_TEST_PROVIDER=local`                                                                         |
+
+Web và realtime dùng chung `DATABASE_URL` pooled; `DATABASE_URL_UNPOOLED` phải trỏ đúng cùng database qua direct endpoint. Nếu terminal đã chọn `DATABASE_URL` khác, loader không tự ghép URL direct từ file; đặt cả hai biến trong terminal nếu cần URL direct. Biến `PORT` được truyền trực tiếp khi triển khai; không dùng `PORT` trong file root cho realtime để tránh ảnh hưởng Next.js.
+
+Các biến web được nạp là `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `AUTH_GOOGLE_EXTENSION_ID`, `AUTH_ROLE_ID_READ_ENABLED`, `APP_DASHBOARD_V1_ENABLED`, `APP_MEETINGS_V1_ENABLED`, `NEXT_PUBLIC_APP_URL` và `NEXT_PUBLIC_REALTIME_URL`.
+
+`NEXT_PUBLIC_*` và `VITE_*` không phải secret. Phải build lại web hoặc extension tương ứng sau khi đổi biến public. Turbo tính cache build theo file runtime và các biến public truyền từ terminal. Cờ `AUTH_ROLE_ID_READ_ENABLED` dùng chung cho web/realtime; chỉ bật sau khi hoàn tất [các điều kiện rollout](docs/v1/decisions.md#rollout-usersrole_id).
 
 | Lệnh                                   | Mô tả                                       |
 | -------------------------------------- | ------------------------------------------- |
@@ -66,10 +86,17 @@ Kiểm thử giao diện: chạy `corepack pnpm --filter @lst/web test:e2e:insta
 
 Kiểm thử dashboard đã đăng nhập:
 
-- Docker/local: đặt `DB_TEST_ADMIN_URL` trỏ tới PostgreSQL trên loopback có tên database bắt đầu bằng `test`, rồi chạy `corepack pnpm --filter @lst/web test:e2e:app`. Bộ kiểm thử tạo database tạm, seed người dùng giả và tự dọn database sau khi hoàn tất.
-- Neon: đặt `DB_TEST_PROVIDER=neon`, `NEON_TEST_DATABASE_URL` tới direct endpoint của nhánh test riêng, `NEON_TEST_BRANCH_ID` và `NEON_PRODUCTION_BRANCH_ID`, rồi chạy cùng lệnh. Harness reset schema `public` trong nhánh test và không áp dụng cho production. Nhánh test chỉ dùng fixture synthetic.
+- Docker/local: đặt `DB_TEST_PROVIDER=local` và `DB_TEST_ADMIN_URL` trong `.env.test.local`, trỏ tới PostgreSQL trên loopback có tên database bắt đầu bằng `test`, rồi chạy `corepack pnpm --filter @lst/web test:e2e:app:local`. Bộ kiểm thử tạo database tạm, seed người dùng giả và tự dọn database sau khi hoàn tất.
+- Neon: cấu hình `.env.test.local` như bên dưới, rồi chạy `corepack pnpm --filter @lst/web test:e2e:app:neon`. Harness reset schema `public` và `drizzle` trong database test; nhánh test chỉ dùng fixture synthetic.
 
 Không đưa `NEON_API_KEY` hoặc URL có credential vào source code, issue, log hoặc client bundle.
+
+Kiểm thử PostgreSQL integration cho web và realtime:
+
+- Với Neon, đặt bốn biến `DB_TEST_PROVIDER=neon`, `NEON_TEST_DATABASE_URL`, `NEON_TEST_BRANCH_ID` và `NEON_PRODUCTION_BRANCH_ID` trong `.env.test.local` ở gốc. URL phải dùng direct endpoint của database test riêng; biến đã có trong terminal được ưu tiên hơn file.
+- Xác minh URL thực sự thuộc branch test, khác production và database dev. Guard hiện chỉ so sánh branch ID được khai báo, không xác minh URL thuộc branch đó.
+- Chạy lần lượt `corepack pnpm --filter @lst/web test:integration:neon` và `corepack pnpm --filter @lst/realtime test:integration:neon`. Mỗi lần test xóa và tạo lại schema `public` và `drizzle`. Harness dùng advisory lock để từ chối các lượt chạy harness đồng thời trên cùng database; lock không ngăn công cụ khác ghi hoặc xóa dữ liệu.
+- Với PostgreSQL local, cấu hình `.env.test.local` rồi dùng script `test:integration:local` tương ứng. Nếu đã truyền biến môi trường trực tiếp, có thể dùng script `test:integration`. Hai script `:local` và `:neon` từ chối chạy nếu provider không khớp. Unit test `test` không cần database thật.
 
 Danh sách `/app/meetings` lọc cuộc họp đang diễn ra hoặc đã kết thúc và phân trang phía server; phạm vi dữ liệu vẫn theo quyền metadata của tài khoản.
 Nội dung cuộc họp đã kết thúc trong trang riêng của chủ cuộc họp chỉ đọc được trong `history.retention_days`; cuộc họp live vẫn đọc được với mức `0`. Viewer công khai chỉ truy cập khi cuộc họp đang live. Chi tiết xem [quyết định retention](docs/v1/decisions.md#thời-hạn-xem-nội-dung-cuộc-họp--đã-chốt-trong-pr-8).

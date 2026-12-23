@@ -8,7 +8,7 @@ import { features, planFeatures, plans } from './schema';
 
 /** Applies extensions, generated migrations, syncs the feature catalog and seeds the default plan. */
 async function main() {
-  const db = createDb(process.env.DATABASE_URL, { max: 1 });
+  const db = createDb(process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL, { max: 1 });
   await db.execute(sql.raw(readFileSync(resolve(import.meta.dirname, '../sql/000_extensions.sql'), 'utf8')));
   await migrate(db, { migrationsFolder: resolve(import.meta.dirname, '../drizzle') });
 

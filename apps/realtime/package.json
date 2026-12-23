@@ -5,12 +5,15 @@
   "description": "Realtime service: WebSocket ingest from the extension, SSE fan-out to viewers",
   "type": "module",
   "scripts": {
-    "dev": "node --import ./src/load-dev-env.mjs ./node_modules/tsx/dist/cli.mjs watch src/main.ts",
+    "dev": "node --import ../../scripts/load-local-env.mjs ./node_modules/tsx/dist/cli.mjs watch src/main.ts",
     "build": "tsdown src/main.ts --format esm --platform node --target node22 --no-dts --clean",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:integration:local": "node --env-file=../../.env.test.local --import ../../packages/db/tests/helpers/require-local-provider.mjs ./node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts",
+    "test:integration:neon": "node --env-file=../../.env.test.local --import ../../packages/db/tests/helpers/require-neon-provider.mjs ./node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts"
   },
   "dependencies": {
     "@fastify/websocket": "^11.3.7",
