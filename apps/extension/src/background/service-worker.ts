@@ -9,7 +9,11 @@ import {
 } from '../lib/messages';
 import { loadSettings } from '../lib/settings';
 import { getWebAppOrigin, loadExtensionAuth, extensionAuthStatus, webApi } from '../lib/extension-auth';
-import { ExtensionShareResponseSchema, ExtensionShareStatusSchema } from '@lst/protocol/auth';
+import {
+  ExtensionShareResponseSchema,
+  ExtensionShareStatusSchema,
+  ExtensionShareStopResponseSchema,
+} from '@lst/protocol/auth';
 import { newId } from '@lst/core/id';
 import { applyFinalSegment, applyTranslation, createSession, renameSpeaker } from '@lst/core/transcript/session';
 import type { CaptureState, CaptureStatus } from '@lst/core/types';
@@ -19,8 +23,21 @@ import { closeActivePublisher, closePublisher, connectPublisher, hasPublisher, p
 const STATE_KEY = 'captureState';
 const OFFSCREEN_PATH = 'offscreen/index.html';
 const ACTIVE: CaptureStatus[] = ['starting', 'connecting', 'listening', 'reconnecting'];
+const SHARE_REQUEST_TIMEOUT_MS = 15_000;
 const sharedSegments = new Set<string>();
 let publishFromSeconds = Infinity;
+// Invalidate asynchronous local writes started before a share boundary changes.
+let publishGeneration = 0;
+type SavedShare = {
+  pin: string;
+  slug?: string;
+  meetingId?: string;
+  status?: 'active' | 'paused';
+  revision?: number;
+  attempted?: boolean;
+  creationUnconfirmed?: boolean;
+};
+const ShareControlResponseSchema = ExtensionShareStatusSchema.pick({ status: true, revision: true });
 
 // Opening the panel automatically on action click does NOT grant activeTab (and suppresses
 // action.onClicked), which tabCapture requires. We open the panel ourselves in onClicked instead.
@@ -53,7 +70,7 @@ async function publishWithReconnect(
   session: NonNullable<Awaited<ReturnType<typeof sessionStore.get>>>,
   event: Parameters<typeof publishEvent>[1],
 ) {
-  if (!sharing && hasPublisher(session.id)) {
+  if (!sharing && !controlling && !stopping && !signingOut && hasPublisher(session.id)) {
     try {
       await publishEvent(session.id, event);
     } catch {
@@ -192,8 +209,8 @@ async function startCapture(tabId: number): Promise<BackgroundResponses['START_C
 
 async function endRemoteShare(sessionId: string): Promise<void> {
   const key = `share:${sessionId}`;
-  const saved = (await chrome.storage.session.get(key))[key] as { attempted?: boolean } | undefined;
-  if (!saved?.attempted) return;
+  const saved = (await chrome.storage.session.get(key))[key] as SavedShare | undefined;
+  if (!saved?.attempted && !saved?.slug && !saved?.meetingId) return;
   if (hasPublisher(sessionId)) {
     try {
       await publishEvent(sessionId, { type: 'meeting.end', endedAt: Date.now() });
@@ -206,14 +223,28 @@ async function endRemoteShare(sessionId: string): Promise<void> {
   }
   const auth = await loadExtensionAuth();
   if (!auth) throw new Error('Phiên đăng nhập không còn hiệu lực để kết thúc chia sẻ.');
-  const response = await webApi.post('/api/extension/share/stop', { clientMeetingId: sessionId }, auth.accessToken);
+  const response = await webApi.post(
+    '/api/extension/share/stop',
+    { clientMeetingId: sessionId },
+    auth.accessToken,
+    AbortSignal.timeout(SHARE_REQUEST_TIMEOUT_MS),
+  );
   if (!response.ok) throw new Error('Không thể xác nhận kết thúc chia sẻ trên máy chủ.');
+  const parsed = ExtensionShareStopResponseSchema.safeParse(await response.json());
+  if (!parsed.success) throw new Error('Máy chủ trả kết quả kết thúc chia sẻ không hợp lệ.');
+  if (saved?.creationUnconfirmed ?? (!saved?.meetingId && !saved?.slug)) {
+    // An aborted create may commit after an idempotent stop that found no meeting.
+    const status = await readShareStatus(sessionId, auth.accessToken);
+    if (status?.meetingStatus !== 'ended') {
+      throw new Error('Không thể xác nhận meeting đã kết thúc trên máy chủ.');
+    }
+  }
   await chrome.storage.session.remove(key);
 }
 
 async function finishSession(sessionId: string | undefined): Promise<string | undefined> {
   if (!sessionId) return;
-  if (sharing) await sharing;
+  await waitForShareOperations();
   const before = await sessionStore.get(sessionId);
   const endedAt = before?.endedAt ?? Date.now();
   await sessionStore.update(sessionId, (s) => (s.endedAt ? s : { ...s, endedAt }));
@@ -229,7 +260,18 @@ async function finishSession(sessionId: string | undefined): Promise<string | un
 }
 
 let sharing: Promise<BackgroundResponses['SHARE_MEETING']> | undefined;
+let controlling: Promise<BackgroundResponses['PAUSE_SHARE']> | undefined;
 let signingOut = false;
+
+/** Waits for any in-flight share operation before ending the remote meeting. */
+async function waitForShareOperations(): Promise<void> {
+  try {
+    if (sharing) await sharing;
+    if (controlling) await controlling;
+  } catch {
+    console.error('Share operation failed while ending the session');
+  }
+}
 
 /**
  * Stops forwarding for the local session and asks the server to pause its share.
@@ -237,6 +279,10 @@ let signingOut = false;
  * Storage or publisher failures before the server request can reject the promise.
  */
 async function pauseShare(sessionId: string): Promise<BackgroundResponses['PAUSE_SHARE']> {
+  const state = await getState();
+  if (!isActive(state) || state.sessionId !== sessionId) {
+    return { ok: false, error: 'Chỉ dừng chia sẻ trong phiên đang ghi.' };
+  }
   // Stop forwarding immediately; only the confirmed server state is reported back to the UI.
   publishFromSeconds = Infinity;
   sharedSegments.clear();
@@ -247,56 +293,48 @@ async function pauseShare(sessionId: string): Promise<BackgroundResponses['PAUSE
     return { ok: false, error: 'Phiên đăng nhập không còn hiệu lực để dừng chia sẻ.' };
   }
   const key = `share:${sessionId}`;
-  const saved = (await chrome.storage.session.get(key))[key] as
-    { pin: string; slug?: string; meetingId?: string; status?: 'active' | 'paused'; revision?: number } | undefined;
+  const saved = (await chrome.storage.session.get(key))[key] as SavedShare | undefined;
   if (!saved?.slug) return { ok: false, error: 'Meeting này chưa có chia sẻ đang hoạt động.' };
   // Older saved shares may lack a revision; use the server's value rather than guessing.
-  const revision = saved.revision ?? (await readShareStatus(sessionId, auth.accessToken))?.revision;
+  const revision = saved.revision ?? (await reconcileShareStatus(sessionId, auth.accessToken, saved))?.revision;
   if (revision === undefined || !Number.isSafeInteger(revision) || revision < 1) {
     return { ok: false, error: 'Không thể xác nhận phiên bản chia sẻ. Hãy thử lại.' };
   }
 
+  let confirmedRevision: number | undefined;
   try {
     const response = await webApi.post(
       '/api/extension/share/pause',
       { action: 'pause', clientMeetingId: sessionId, revision },
       auth.accessToken,
+      AbortSignal.timeout(SHARE_REQUEST_TIMEOUT_MS),
     );
-    if (!response.ok) {
-      // The server may already have applied the transition despite an unsuccessful response.
-      const retryStatus = await readShareStatus(sessionId, auth.accessToken);
-      if (retryStatus?.status === 'paused') {
-        await chrome.storage.session.set({ [key]: { ...saved, status: 'paused', revision: retryStatus.revision } });
-        return { ok: true, revision: retryStatus.revision };
+    if (response.ok) {
+      const parsed = ShareControlResponseSchema.safeParse(await response.json());
+      if (parsed.success && parsed.data.status === 'paused' && parsed.data.revision >= revision) {
+        confirmedRevision = parsed.data.revision;
       }
-      return { ok: false, error: 'Không thể xác nhận đã dừng chia sẻ. Hãy thử lại.' };
     }
-    const data = await response.json();
-    if (typeof data.revision !== 'number') return { ok: false, error: 'Máy chủ trả trạng thái dừng không hợp lệ.' };
-    await chrome.storage.session.set({ [key]: { ...saved, status: 'paused', revision: data.revision } });
-    broadcast({
-      type: 'PUBLISH_STATE',
-      sessionId,
-      connected: false,
-      status: 'paused',
-      message: 'Chia sẻ đã tạm dừng.',
-    });
-    return { ok: true, revision: data.revision };
   } catch {
-    const retryStatus = await readShareStatus(sessionId, auth.accessToken);
-    if (retryStatus?.status === 'paused') {
-      await chrome.storage.session.set({ [key]: { ...saved, status: 'paused', revision: retryStatus.revision } });
-      broadcast({
-        type: 'PUBLISH_STATE',
-        sessionId,
-        connected: false,
-        status: 'paused',
-        message: 'Chia sẻ đã tạm dừng.',
-      });
-      return { ok: true, revision: retryStatus.revision };
-    }
-    return { ok: false, error: 'Không kết nối được máy chủ để dừng chia sẻ.' };
+    // The request may have committed even if the response was lost or malformed.
   }
+  if (confirmedRevision === undefined) {
+    const status = await reconcileShareStatus(sessionId, auth.accessToken, saved);
+    if (status?.meetingStatus === 'live' && status.status === 'paused' && status.revision >= revision)
+      confirmedRevision = status.revision;
+  }
+  if (confirmedRevision === undefined) return { ok: false, error: 'Không thể xác nhận đã dừng chia sẻ. Hãy thử lại.' };
+  await chrome.storage.session.set({
+    [key]: { ...saved, status: 'paused', revision: confirmedRevision, attempted: true },
+  });
+  broadcast({
+    type: 'PUBLISH_STATE',
+    sessionId,
+    connected: false,
+    status: 'paused',
+    message: 'Chia sẻ đã tạm dừng.',
+  });
+  return { ok: true, revision: confirmedRevision };
 }
 
 /**
@@ -308,6 +346,7 @@ async function readShareStatus(sessionId: string, accessToken: string) {
     const response = await webApi.get(
       `/api/extension/share?clientMeetingId=${encodeURIComponent(sessionId)}`,
       accessToken,
+      AbortSignal.timeout(SHARE_REQUEST_TIMEOUT_MS),
     );
     if (!response.ok) return null;
     const parsed = ExtensionShareStatusSchema.safeParse(await response.json());
@@ -315,6 +354,30 @@ async function readShareStatus(sessionId: string, accessToken: string) {
   } catch {
     return null;
   }
+}
+
+/** Persists a fresh server revision, including when it does not match the requested action. */
+async function reconcileShareStatus(sessionId: string, accessToken: string, saved: SavedShare) {
+  const status = await readShareStatus(sessionId, accessToken);
+  if (
+    !status ||
+    (saved.meetingId && status.meetingId !== saved.meetingId) ||
+    (saved.slug && status.slug !== saved.slug) ||
+    (saved.revision !== undefined && status.revision < saved.revision)
+  ) {
+    return null;
+  }
+  Object.assign(saved, {
+    meetingId: status.meetingId,
+    slug: status.slug,
+    pin: status.pin,
+    status: status.status,
+    revision: status.revision,
+    attempted: true,
+    creationUnconfirmed: false,
+  });
+  await chrome.storage.session.set({ [`share:${sessionId}`]: saved });
+  return status;
 }
 
 /**
@@ -333,69 +396,66 @@ async function resumeShare(sessionId: string): Promise<BackgroundResponses['RESU
   }
   if (!auth.realtimeUrl) return { ok: false, error: 'Máy chủ chưa cấu hình kết nối realtime.' };
   const key = `share:${sessionId}`;
-  const saved = (await chrome.storage.session.get(key))[key] as
-    { pin: string; slug?: string; meetingId?: string; status?: 'active' | 'paused'; revision?: number } | undefined;
+  const saved = (await chrome.storage.session.get(key))[key] as SavedShare | undefined;
   if (!saved?.slug) return { ok: false, error: 'Meeting này chưa có chia sẻ để tiếp tục.' };
+  publishFromSeconds = Infinity;
+  sharedSegments.clear();
+  await closePublisher(sessionId);
   // Older saved shares may lack a revision; use the server's value rather than guessing.
-  const revision = saved.revision ?? (await readShareStatus(sessionId, auth.accessToken))?.revision;
+  const revision = saved.revision ?? (await reconcileShareStatus(sessionId, auth.accessToken, saved))?.revision;
   if (revision === undefined || !Number.isSafeInteger(revision) || revision < 1) {
     return { ok: false, error: 'Không thể xác nhận phiên bản chia sẻ. Hãy thử lại.' };
   }
 
+  let confirmedRevision: number | undefined;
   try {
     const response = await webApi.post(
       '/api/extension/share/resume',
       { action: 'resume', clientMeetingId: sessionId, revision },
       auth.accessToken,
+      AbortSignal.timeout(SHARE_REQUEST_TIMEOUT_MS),
     );
     if (response.status === 403) return { ok: false, error: 'Gói hiện tại không còn quyền tiếp tục chia sẻ.' };
-    if (!response.ok) {
-      // Reconcile an uncertain transition before reconnecting the publisher.
-      const retryStatus = await readShareStatus(sessionId, auth.accessToken);
-      if (retryStatus?.status === 'active' && retryStatus.meetingStatus === 'live') {
-        const session = await sessionStore.get(sessionId);
-        if (session && saved.meetingId) {
-          await chrome.storage.session.set({ [key]: { ...saved, status: 'active', revision: retryStatus.revision } });
-          await connectPublisher(session, saved.meetingId, auth.accessToken, auth.realtimeUrl);
-          sharedSegments.clear();
-          // Do not publish utterances that began while sharing was paused.
-          publishFromSeconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
-          broadcast({ type: 'PUBLISH_STATE', sessionId, connected: true, status: 'active' });
-          return { ok: true, revision: retryStatus.revision };
-        }
+    if (response.ok) {
+      const parsed = ShareControlResponseSchema.safeParse(await response.json());
+      if (parsed.success && parsed.data.status === 'active' && parsed.data.revision >= revision) {
+        confirmedRevision = parsed.data.revision;
       }
-      return { ok: false, error: 'Không thể xác nhận tiếp tục chia sẻ. Hãy thử lại.' };
     }
-    const data = await response.json();
-    if (typeof data.revision !== 'number') return { ok: false, error: 'Máy chủ trả trạng thái tiếp tục không hợp lệ.' };
-    const session = await sessionStore.get(sessionId);
-    if (!session) return { ok: false, error: 'Không tìm thấy phiên đang ghi.' };
-    await chrome.storage.session.set({ [key]: { ...saved, status: 'active', revision: data.revision } });
-    if (!saved.meetingId) return { ok: false, error: 'Thiếu định danh meeting đã chia sẻ.' };
-    await connectPublisher(session, saved.meetingId, auth.accessToken, auth.realtimeUrl);
-    sharedSegments.clear();
-    publishFromSeconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
-    broadcast({ type: 'PUBLISH_STATE', sessionId, connected: true, status: 'active' });
-    return { ok: true, revision: data.revision };
   } catch {
-    const retryStatus = await readShareStatus(sessionId, auth.accessToken);
-    if (retryStatus?.status === 'active' && retryStatus.meetingStatus === 'live') {
-      const session = await sessionStore.get(sessionId);
-      if (session && saved.meetingId) {
-        try {
-          await chrome.storage.session.set({ [key]: { ...saved, status: 'active', revision: retryStatus.revision } });
-          await connectPublisher(session, saved.meetingId, auth.accessToken, auth.realtimeUrl);
-          sharedSegments.clear();
-          publishFromSeconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
-          broadcast({ type: 'PUBLISH_STATE', sessionId, connected: true, status: 'active' });
-          return { ok: true, revision: retryStatus.revision };
-        } catch {
-          return { ok: false, error: 'Không kết nối được realtime khi tiếp tục chia sẻ.' };
-        }
-      }
+    // Reconcile below before reporting success or reconnecting.
+  }
+  let meetingId = saved.meetingId;
+  if (confirmedRevision === undefined || !meetingId) {
+    const status = await reconcileShareStatus(sessionId, auth.accessToken, saved);
+    if (status?.meetingStatus === 'live' && status.status === 'active' && status.revision >= revision) {
+      confirmedRevision = status.revision;
+      meetingId = status.meetingId;
     }
+  }
+  if (confirmedRevision === undefined || !meetingId) {
+    return { ok: false, error: 'Không thể xác nhận tiếp tục chia sẻ. Hãy thử lại.' };
+  }
+  await chrome.storage.session.set({
+    [key]: { ...saved, meetingId, status: 'active', revision: confirmedRevision, attempted: true },
+  });
+  const session = await sessionStore.get(sessionId);
+  if (!session) return { ok: false, error: 'Không tìm thấy phiên đang ghi.' };
+  if (stopping || signingOut) return { ok: false, error: 'Phiên đang dừng, không thể tiếp tục chia sẻ.' };
+  try {
+    await connectPublisher(session, meetingId, auth.accessToken, auth.realtimeUrl);
+  } catch {
     return { ok: false, error: 'Không kết nối được realtime khi tiếp tục chia sẻ.' };
   }
+  const latest = await getState();
+  if (stopping || signingOut || !isActive(latest) || latest.sessionId !== sessionId) {
+    await closePublisher(sessionId);
+    return { ok: false, error: 'Phiên đã dừng trong khi tiếp tục chia sẻ.' };
+  }
+  // Do not publish utterances that began while sharing was paused.
+  publishFromSeconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
+  broadcast({ type: 'PUBLISH_STATE', sessionId, connected: true, status: 'active' });
+  return { ok: true, revision: confirmedRevision };
 }
 
 async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHARE_MEETING']> {
@@ -409,8 +469,8 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
   const session = await sessionStore.get(sessionId);
   if (!session) return { ok: false, error: 'Không tìm thấy phiên đang ghi.' };
   const key = `share:${sessionId}`;
-  const saved = (await chrome.storage.session.get(key))[key] as
-    { pin: string; slug?: string; meetingId?: string; status?: 'active' | 'paused'; revision?: number } | undefined;
+  const saved = (await chrome.storage.session.get(key))[key] as SavedShare | undefined;
+  if (saved?.status === 'paused') return { ok: false, error: 'Chia sẻ đang tạm dừng. Hãy chọn tiếp tục chia sẻ.' };
   if (hasPublisher(sessionId) && saved?.slug) {
     return {
       ok: true,
@@ -419,7 +479,14 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
     };
   }
   // A timed-out request may still create a server share that must be stopped later.
-  await chrome.storage.session.set({ [key]: { pin: saved?.pin ?? '', attempted: true } });
+  await chrome.storage.session.set({
+    [key]: {
+      ...saved,
+      pin: saved?.pin ?? '',
+      attempted: true,
+      creationUnconfirmed: saved?.creationUnconfirmed ?? (!saved?.meetingId && !saved?.slug),
+    },
+  });
   let response: Response;
   try {
     response = await webApi.post(
@@ -431,6 +498,7 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
         startedAt: session.startedAt,
       },
       auth.accessToken,
+      AbortSignal.timeout(SHARE_REQUEST_TIMEOUT_MS),
     );
   } catch {
     return { ok: false, error: 'Không kết nối được máy chủ chia sẻ. Hãy thử lại.' };
@@ -463,6 +531,9 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
       attempted: true,
     },
   });
+  if (parsed.data.status === 'paused') {
+    return { ok: false, error: 'Chia sẻ đang tạm dừng. Hãy chọn tiếp tục chia sẻ.' };
+  }
   try {
     await connectPublisher(session, parsed.data.meetingId, auth.accessToken, auth.realtimeUrl);
   } catch {
@@ -493,6 +564,7 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
 
 let stopping: Promise<void> | null = null;
 async function stopCapture(finalStatus: CaptureStatus = 'stopped', message?: string): Promise<void> {
+  if (!stopping) publishGeneration++;
   stopping ??= (async () => {
     const state = await getState();
     if (await hasOffscreen()) {
@@ -541,35 +613,51 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
       await sessionStore.delete(msg.sessionId);
       return { ok: true };
     case 'SIGN_OUT':
+      if (signingOut) return { ok: false, error: 'Đang đăng xuất. Hãy thử lại.' };
       signingOut = true;
-      if (sharing) await sharing;
-      sharedSegments.clear();
-      publishFromSeconds = Infinity;
-      {
+      publishGeneration++;
+      try {
+        await waitForShareOperations();
+        sharedSegments.clear();
+        publishFromSeconds = Infinity;
         const state = await getState();
         try {
           if (state.sessionId) await endRemoteShare(state.sessionId);
         } finally {
           await closeActivePublisher();
         }
+        return { ok: true };
+      } finally {
+        signingOut = false;
       }
-      return { ok: true };
     case 'SHARE_MEETING':
-      if (!sharing) signingOut = false;
+      if (controlling || stopping || signingOut)
+        return { ok: false, error: 'Một thao tác chia sẻ khác đang diễn ra. Hãy thử lại.' };
+      if (!sharing && !hasPublisher(msg.sessionId)) publishGeneration++;
       sharing ??= shareMeeting(msg.sessionId).finally(() => {
         sharing = undefined;
       });
       return sharing;
     case 'PAUSE_SHARE':
-      return pauseShare(msg.sessionId);
     case 'RESUME_SHARE':
-      return resumeShare(msg.sessionId);
+      if (sharing || controlling || stopping || signingOut)
+        return { ok: false, error: 'Một thao tác chia sẻ khác đang diễn ra. Hãy thử lại.' };
+      publishGeneration++;
+      controlling = (msg.type === 'PAUSE_SHARE' ? pauseShare(msg.sessionId) : resumeShare(msg.sessionId)).finally(
+        () => {
+          controlling = undefined;
+        },
+      );
+      return controlling;
     case 'RENAME_SPEAKER': {
+      const generation = publishGeneration;
+      const eligible = !sharing && !controlling && !stopping && !signingOut && hasPublisher(msg.sessionId);
       const session = await sessionStore.update(msg.sessionId, (s) => renameSpeaker(s, msg.speaker, msg.name));
       if (session) {
         broadcast({ type: 'SESSION_UPDATED', session });
         const name = session.speakerNames[msg.speaker];
-        if (name) void publishWithReconnect(session, { type: 'speaker.rename', speaker: msg.speaker, name });
+        if (name && eligible && generation === publishGeneration)
+          void publishWithReconnect(session, { type: 'speaker.rename', speaker: msg.speaker, name });
       }
       return { session };
     }
@@ -599,11 +687,27 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
       return;
     }
     case 'SEGMENT_FINAL': {
-      const eligible = !sharing && hasPublisher(ev.sessionId) && ev.segment.start >= publishFromSeconds;
+      const generation = publishGeneration;
+      const eligible =
+        !sharing &&
+        !controlling &&
+        !stopping &&
+        !signingOut &&
+        hasPublisher(ev.sessionId) &&
+        ev.segment.start >= publishFromSeconds;
       await sessionStore
         .update(ev.sessionId, (s) => applyFinalSegment(s, ev.segment))
         .then((session) => {
-          if (session && eligible && hasPublisher(session.id)) {
+          if (
+            session &&
+            eligible &&
+            generation === publishGeneration &&
+            !sharing &&
+            !controlling &&
+            !stopping &&
+            !signingOut &&
+            hasPublisher(session.id)
+          ) {
             sharedSegments.add(ev.segment.id);
             void publishWithReconnect(session, {
               type: 'segment.final',
@@ -620,11 +724,13 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
         });
       return;
     }
-    case 'SEGMENT_TRANSLATED':
+    case 'SEGMENT_TRANSLATED': {
+      const generation = publishGeneration;
+      const eligible = !sharing && !controlling && !stopping && !signingOut && hasPublisher(ev.sessionId);
       await sessionStore
         .update(ev.sessionId, (s) => applyTranslation(s, ev.id, ev.translation, ev.error))
         .then((session) => {
-          if (session && ev.translation && sharedSegments.has(ev.id))
+          if (session && eligible && generation === publishGeneration && ev.translation && sharedSegments.has(ev.id))
             void publishWithReconnect(session, {
               type: 'segment.translation',
               id: ev.id,
@@ -633,6 +739,7 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
             });
         });
       return;
+    }
     default:
       return;
   }

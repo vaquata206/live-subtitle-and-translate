@@ -149,6 +149,18 @@ và bản dịch của segment chưa chia sẻ đều không được gửi. L�
 đã commit, không tự backfill nội dung trong thời gian mất kết nối. Stop/logout đóng publisher;
 nếu không gửi được `meeting.end`, gọi API stop bằng phiên hiện tại và cảnh báo khi không xác nhận được.
 
+Pause/resume và tạo share không chạy chồng nhau; stop/logout chờ thao tác đang chạy rồi kết thúc meeting,
+không chuyển stop thành pause. Mất socket chỉ báo mất kết nối, không tự đặt trạng thái paused.
+Các request tạo/điều khiển/đọc/kết thúc share có timeout 15 giây; response không chắc chắn được đối chiếu
+với trạng thái server và revision mới được lưu cả khi chưa đạt trạng thái mong muốn. Resume chỉ báo thành
+công sau khi server xác nhận active và publisher kết nối; các tác vụ local bắt đầu trước lần pause/resume
+không được phát muộn qua kết nối mới.
+
+Nếu request tạo share mất response, stop trả thành công chưa đủ chứng minh meeting đã kết thúc: request tạo
+có thể commit muộn. Extension giữ dấu cần cleanup và cảnh báo cho đến khi đọc được meeting đã ended;
+thao tác stop có thể được thử lại. Dấu này nằm trong `chrome.storage.session`, không đảm bảo tồn tại
+sau khi trình duyệt khởi động lại. Không log token, PIN, nội dung hoặc lỗi DB chi tiết.
+
 ### Runbook PR 10 và cổng rollout
 
 **ROLLOUT READY:** chính sách PIN/backup đã chốt; PostgreSQL integration, web integration,

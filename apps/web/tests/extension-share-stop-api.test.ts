@@ -44,4 +44,24 @@ describe('extension share stop', () => {
     expect(set).toHaveBeenCalledWith({ status: 'ended', endedAt: expect.any(Date) });
     expect(where).toHaveBeenCalledOnce();
   });
+
+  it('returns a sanitized failure when the database update fails', async () => {
+    mocks.session.mockResolvedValue({ userId: 'owner-id' });
+    mocks.update.mockReturnValue({
+      set: () => ({
+        where: async () => {
+          throw new Error('private database details');
+        },
+      }),
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const response = await POST(request());
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'request_failed' });
+      expect(log).toHaveBeenCalledExactlyOnceWith('Extension share stop request failed');
+    } finally {
+      log.mockRestore();
+    }
+  });
 });

@@ -7,6 +7,7 @@ import {
   ExtensionShareResponseSchema,
   ExtensionShareControlSchema,
   ExtensionShareStatusSchema,
+  ExtensionShareStopResponseSchema,
   ExtensionTokenRevokeSchema,
   GoogleExtensionLoginQuerySchema,
   MeetingShareUpdateSchema,
@@ -55,6 +56,11 @@ describe('role administration schemas', () => {
         revision: 4,
       }).success,
     ).toBe(true);
+  });
+  it('requires an explicit stop confirmation', () => {
+    expect(ExtensionShareStopResponseSchema.safeParse({ ok: true }).success).toBe(true);
+    expect(ExtensionShareStopResponseSchema.safeParse({ ok: false }).success).toBe(false);
+    expect(ExtensionShareStopResponseSchema.safeParse({}).success).toBe(false);
   });
   it.each([undefined, null, 0, -1, 1.5, '2'])('rejects invalid pause/resume revision %s', (revision) => {
     for (const action of ['pause', 'resume']) {

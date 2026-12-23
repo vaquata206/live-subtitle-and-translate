@@ -35,6 +35,10 @@ let storage: Record<string, unknown>;
 const meetingId = '00000000-0000-4000-8000-000000000001';
 const fetchMock = vi.fn();
 
+function statusResponse(status: 'active' | 'paused', revision: number, meetingStatus: 'live' | 'ended' = 'live') {
+  return Response.json({ meetingId, slug: 'abcdefghijklmnop', pin: '012345', status, revision, meetingStatus });
+}
+
 function request(message: BackgroundRequest): Promise<unknown> {
   return new Promise((resolve) => listener(message, { id: 'test-extension' }, resolve));
 }
@@ -241,6 +245,318 @@ describe('explicit sharing service worker flow', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][1].method).toBeUndefined();
   });
+
+  it.each([
+    ['PAUSE_SHARE', 'pause', 'active', 'paused'],
+    ['RESUME_SHARE', 'resume', 'paused', 'active'],
+  ] as const)(
+    'recovers %s after a lost response only when the server confirms the transition',
+    async (type, action, previous, desired) => {
+      storage[`share:${session.id}`] = {
+        pin: '012345',
+        slug: 'abcdefghijklmnop',
+        meetingId,
+        status: previous,
+        revision: 1,
+      };
+      fetchMock.mockRejectedValueOnce(new Error('response lost')).mockResolvedValueOnce(statusResponse(desired, 2));
+      expect(await request({ type, sessionId: session.id })).toEqual({ ok: true, revision: 2 });
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body).action).toBe(action);
+      expect(storage[`share:${session.id}`]).toMatchObject({ status: desired, revision: 2, attempted: true });
+      expect(mocks.connect).toHaveBeenCalledTimes(type === 'RESUME_SHARE' ? 1 : 0);
+    },
+  );
+
+  it.each([
+    ['PAUSE_SHARE', 'active', 'paused'],
+    ['RESUME_SHARE', 'paused', 'active'],
+  ] as const)(
+    'refreshes a stale revision when %s does not match the current server state',
+    async (type, current, desired) => {
+      storage[`share:${session.id}`] = {
+        pin: '012345',
+        slug: 'abcdefghijklmnop',
+        meetingId,
+        status: current,
+        revision: 1,
+      };
+      fetchMock
+        .mockResolvedValueOnce(Response.json({ error: 'stale_revision', revision: 5 }, { status: 409 }))
+        .mockResolvedValueOnce(statusResponse(current, 5))
+        .mockResolvedValueOnce(Response.json({ status: desired, revision: 6 }));
+      expect(await request({ type, sessionId: session.id })).toMatchObject({ ok: false });
+      expect(storage[`share:${session.id}`]).toMatchObject({ status: current, revision: 5 });
+      expect(await request({ type, sessionId: session.id })).toEqual({ ok: true, revision: 6 });
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body).revision).toBe(5);
+    },
+  );
+
+  it.each(['PAUSE_SHARE', 'RESUME_SHARE'] as const)(
+    'never reports %s success from malformed responses or an ended meeting',
+    async (type) => {
+      storage[`share:${session.id}`] = { pin: '012345', slug: 'abcdefghijklmnop', meetingId, revision: 1 };
+      const desired = type === 'PAUSE_SHARE' ? 'paused' : 'active';
+      fetchMock
+        .mockResolvedValueOnce(Response.json({ status: desired, revision: 0 }))
+        .mockResolvedValueOnce(statusResponse(desired, 2, 'ended'));
+      expect(await request({ type, sessionId: session.id })).toMatchObject({ ok: false });
+      expect(mocks.connect).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reconciles an aborted pause request without claiming an unconfirmed transition', async () => {
+    storage[`share:${session.id}`] = {
+      pin: '012345',
+      slug: 'abcdefghijklmnop',
+      meetingId,
+      status: 'active',
+      revision: 1,
+    };
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(controller.signal);
+    fetchMock
+      .mockImplementationOnce(
+        (_url: URL, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          }),
+      )
+      .mockResolvedValueOnce(statusResponse('active', 2));
+    try {
+      const pending = request({ type: 'PAUSE_SHARE', sessionId: session.id });
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      controller.abort();
+      expect(await pending).toMatchObject({ ok: false });
+      expect(storage[`share:${session.id}`]).toMatchObject({ status: 'active', revision: 2 });
+      expect(mocks.connect).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('does not connect a publisher when create/retry returns a paused share', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ meetingId, slug: 'abcdefghijklmnop', pin: '012345', status: 'paused', revision: 2 }),
+    );
+    expect(await request({ type: 'SHARE_MEETING', sessionId: session.id })).toMatchObject({ ok: false });
+    expect(storage[`share:${session.id}`]).toMatchObject({ status: 'paused', revision: 2, attempted: true });
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+
+  it('does not claim resume success when realtime connection fails after the server transition', async () => {
+    storage[`share:${session.id}`] = {
+      pin: '012345',
+      slug: 'abcdefghijklmnop',
+      meetingId,
+      status: 'paused',
+      revision: 1,
+    };
+    fetchMock.mockResolvedValueOnce(Response.json({ status: 'active', revision: 2 }));
+    mocks.connect.mockRejectedValueOnce(new Error('realtime unavailable'));
+    expect(await request({ type: 'RESUME_SHARE', sessionId: session.id })).toMatchObject({ ok: false });
+    expect(storage[`share:${session.id}`]).toMatchObject({ status: 'active', revision: 2 });
+  });
+
+  it('rejects concurrent share controls instead of racing revisions', async () => {
+    storage[`share:${session.id}`] = { pin: '012345', slug: 'abcdefghijklmnop', meetingId, revision: 1 };
+    let finish!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (finish = resolve)));
+    const pending = request({ type: 'PAUSE_SHARE', sessionId: session.id });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(await request({ type: 'RESUME_SHARE', sessionId: session.id })).toMatchObject({ ok: false });
+    finish(Response.json({ status: 'paused', revision: 2 }));
+    expect(await pending).toEqual({ ok: true, revision: 2 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['STOP_CAPTURE', 'SIGN_OUT'] as const)(
+    '%s ends a paused share through the stop endpoint rather than meeting.end',
+    async (type) => {
+      storage[`share:${session.id}`] = {
+        pin: '012345',
+        slug: 'abcdefghijklmnop',
+        meetingId,
+        status: 'active',
+        revision: 1,
+      };
+      fetchMock
+        .mockResolvedValueOnce(Response.json({ status: 'paused', revision: 2 }))
+        .mockResolvedValueOnce(Response.json({ ok: true }));
+      expect(await request({ type: 'PAUSE_SHARE', sessionId: session.id })).toEqual({ ok: true, revision: 2 });
+      expect(await request({ type })).toEqual({ ok: true });
+      expect(String(fetchMock.mock.calls[1][0])).toContain('/api/extension/share/stop');
+      expect(mocks.publish).not.toHaveBeenCalled();
+      expect(storage[`share:${session.id}`]).toBeUndefined();
+      expect(Boolean(session.endedAt)).toBe(type === 'STOP_CAPTURE');
+    },
+  );
+
+  it('keeps the remote cleanup marker and reports a warning when stopping fails', async () => {
+    storage[`share:${session.id}`] = {
+      pin: '012345',
+      slug: 'abcdefghijklmnop',
+      meetingId,
+      status: 'paused',
+      revision: 2,
+    };
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'request_failed' }, { status: 500 }));
+    expect(await request({ type: 'STOP_CAPTURE' })).toEqual({ ok: true });
+    expect(storage[`share:${session.id}`]).toBeDefined();
+    expect(storage.captureState).toMatchObject({
+      status: 'stopped',
+      message: expect.stringContaining('không thể xác nhận'),
+    });
+  });
+
+  it('does not treat a malformed stop response as confirmation', async () => {
+    storage[`share:${session.id}`] = {
+      pin: '012345',
+      slug: 'abcdefghijklmnop',
+      meetingId,
+      status: 'paused',
+      revision: 2,
+    };
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: false }));
+    await request({ type: 'STOP_CAPTURE' });
+    expect(storage[`share:${session.id}`]).toBeDefined();
+    expect(storage.captureState).toMatchObject({ message: expect.stringContaining('không thể xác nhận') });
+  });
+
+  it('retains cleanup after an uncertain create until the server confirms the meeting ended', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new Error('create response lost'))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ error: 'not_found' }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(statusResponse('active', 1, 'ended'));
+    expect(await request({ type: 'SHARE_MEETING', sessionId: session.id })).toMatchObject({ ok: false });
+    await request({ type: 'STOP_CAPTURE' });
+    expect(storage[`share:${session.id}`]).toMatchObject({ attempted: true, creationUnconfirmed: true });
+    expect(storage.captureState).toMatchObject({ message: expect.stringContaining('không thể xác nhận') });
+    await request({ type: 'STOP_CAPTURE' });
+    expect(storage[`share:${session.id}`]).toBeUndefined();
+  });
+
+  it('falls back to the stop endpoint if meeting.end is not acknowledged', async () => {
+    await request({ type: 'SHARE_MEETING', sessionId: session.id });
+    mocks.publish.mockRejectedValueOnce(new Error('ack lost'));
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true }));
+    expect(await request({ type: 'STOP_CAPTURE' })).toEqual({ ok: true });
+    expect(mocks.publish).toHaveBeenCalledWith(session.id, expect.objectContaining({ type: 'meeting.end' }));
+    expect(String(fetchMock.mock.calls[1][0])).toContain('/api/extension/share/stop');
+    expect(storage[`share:${session.id}`]).toBeUndefined();
+  });
+
+  it('does not backfill segments or translations that began before resume', async () => {
+    storage[`share:${session.id}`] = {
+      pin: '012345',
+      slug: 'abcdefghijklmnop',
+      meetingId,
+      status: 'paused',
+      revision: 1,
+    };
+    fetchMock.mockResolvedValueOnce(Response.json({ status: 'active', revision: 2 }));
+    expect(await request({ type: 'RESUME_SHARE', sessionId: session.id })).toEqual({ ok: true, revision: 2 });
+    await event({
+      type: 'SEGMENT_FINAL',
+      sessionId: session.id,
+      segment: { id: 'before', text: 'synthetic', speaker: null, start: 0, end: 1, isFinal: true },
+    });
+    await event({ type: 'SEGMENT_TRANSLATED', sessionId: session.id, id: 'before', translation: 'synthetic' });
+    expect(mocks.publish).not.toHaveBeenCalled();
+    await event({
+      type: 'SEGMENT_FINAL',
+      sessionId: session.id,
+      segment: { id: 'after', text: 'synthetic', speaker: null, start: 100, end: 101, isFinal: true },
+    });
+    expect(mocks.publish).toHaveBeenCalledWith(session.id, expect.objectContaining({ type: 'segment.final' }));
+  });
+
+  it('does not publish an in-flight local segment after a pause and resume', async () => {
+    await request({ type: 'SHARE_MEETING', sessionId: session.id });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    mocks.update.mockImplementationOnce(async (_id: string, update: (value: Session) => Session) => {
+      await pending;
+      session = update(session);
+      return session;
+    });
+    await event({
+      type: 'SEGMENT_FINAL',
+      sessionId: session.id,
+      segment: { id: 'late', text: 'synthetic', speaker: null, start: 100, end: 101, isFinal: true },
+    });
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ status: 'paused', revision: 2 }))
+      .mockResolvedValueOnce(Response.json({ status: 'active', revision: 3 }));
+    storage[`share:${session.id}`] = {
+      ...(storage[`share:${session.id}`] as object),
+      revision: 1,
+    };
+    expect(await request({ type: 'PAUSE_SHARE', sessionId: session.id })).toEqual({ ok: true, revision: 2 });
+    expect(await request({ type: 'RESUME_SHARE', sessionId: session.id })).toEqual({ ok: true, revision: 3 });
+    release();
+    for (let index = 0; index < 20; index++) await Promise.resolve();
+    await event({ type: 'SEGMENT_TRANSLATED', sessionId: session.id, id: 'late', translation: 'synthetic' });
+    expect(mocks.publish).not.toHaveBeenCalled();
+  });
+
+  it('does not publish an in-flight speaker rename after a pause and resume', async () => {
+    await request({ type: 'SHARE_MEETING', sessionId: session.id });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    mocks.update.mockImplementationOnce(async (_id: string, update: (value: Session) => Session) => {
+      await pending;
+      session = update(session);
+      return session;
+    });
+    const rename = request({ type: 'RENAME_SPEAKER', sessionId: session.id, speaker: 0, name: 'Synthetic' });
+    await vi.waitFor(() => expect(mocks.update).toHaveBeenCalled());
+    storage[`share:${session.id}`] = { ...(storage[`share:${session.id}`] as object), revision: 1 };
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ status: 'paused', revision: 2 }))
+      .mockResolvedValueOnce(Response.json({ status: 'active', revision: 3 }));
+    await request({ type: 'PAUSE_SHARE', sessionId: session.id });
+    await request({ type: 'RESUME_SHARE', sessionId: session.id });
+    release();
+    await rename;
+    expect(mocks.publish).not.toHaveBeenCalled();
+  });
+
+  it.each(['STOP_CAPTURE', 'SIGN_OUT'] as const)(
+    'does not leave a resumed publisher running when %s occurs during connection',
+    async (type) => {
+      storage[`share:${session.id}`] = {
+        pin: '012345',
+        slug: 'abcdefghijklmnop',
+        meetingId,
+        status: 'paused',
+        revision: 2,
+        attempted: true,
+      };
+      fetchMock
+        .mockResolvedValueOnce(Response.json({ status: 'active', revision: 3 }))
+        .mockResolvedValueOnce(Response.json({ ok: true }));
+      let release!: () => void;
+      mocks.connect.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = () => {
+              mocks.hasPublisher.mockReturnValue(true);
+              resolve();
+            };
+          }),
+      );
+      const resuming = request({ type: 'RESUME_SHARE', sessionId: session.id });
+      await vi.waitFor(() => expect(mocks.connect).toHaveBeenCalledOnce());
+      const stopping = request({ type });
+      release();
+      expect(await resuming).toMatchObject({ ok: false });
+      expect(await stopping).toEqual({ ok: true });
+      expect(mocks.hasPublisher(session.id)).toBe(false);
+      expect(String(fetchMock.mock.calls[1][0])).toContain('/api/extension/share/stop');
+    },
+  );
 
   it('reports network/realtime failures and can retry without stopping capture', async () => {
     fetchMock.mockRejectedValueOnce(new Error('synthetic offline'));

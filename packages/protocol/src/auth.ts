@@ -81,6 +81,7 @@ export const ExtensionShareResponseSchema = z
   .strict();
 
 export const ExtensionShareStopSchema = z.object({ clientMeetingId: z.string().min(1).max(128) }).strict();
+export const ExtensionShareStopResponseSchema = z.object({ ok: z.literal(true) }).strict();
 export const ExtensionShareControlSchema = z
   .object({
     action: z.enum(['pause', 'resume']),

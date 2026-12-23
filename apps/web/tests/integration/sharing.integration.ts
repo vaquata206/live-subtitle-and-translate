@@ -34,6 +34,7 @@ vi.mock('../../src/lib/auth/entitlements', () => ({
 import { GET, POST } from '../../src/app/api/extension/share/route';
 import { POST as pauseShare } from '../../src/app/api/extension/share/pause/route';
 import { POST as resumeShare } from '../../src/app/api/extension/share/resume/route';
+import { POST as stopShare } from '../../src/app/api/extension/share/stop/route';
 import { PUT } from '../../src/app/api/meetings/[id]/share/route';
 import { hashSharePin, verifySharePin } from '../../src/lib/shares/pin';
 
@@ -213,6 +214,29 @@ describe('sharing transactions (PostgreSQL)', () => {
       .from(schema.meetingShares)
       .where(eq(schema.meetingShares.meetingId, created.meetingId));
     expect(stored).toMatchObject({ status: 'active', revision: 1, pausedAt: null });
+  });
+
+  it('ends a paused meeting through the existing stop endpoint and never revives it', async () => {
+    const created = await (await share('paused-stop')).json();
+    expect((await control('pause', 'paused-stop', 1)).status).toBe(200);
+    const stop = () =>
+      stopShare(
+        new NextRequest('http://localhost/api/extension/share/stop', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+          body: JSON.stringify({ clientMeetingId: 'paused-stop' }),
+        }),
+      );
+    expect(await (await stop()).json()).toEqual({ ok: true });
+    expect(await (await stop()).json()).toEqual({ ok: true });
+    const [meeting] = await db.select().from(schema.meetings).where(eq(schema.meetings.id, created.meetingId));
+    const [stored] = await db
+      .select()
+      .from(schema.meetingShares)
+      .where(eq(schema.meetingShares.meetingId, created.meetingId));
+    expect(meeting).toMatchObject({ status: 'ended', endedAt: expect.any(Date) });
+    expect(stored).toMatchObject({ status: 'paused', revision: 2 });
+    expect((await control('resume', 'paused-stop', 2)).status).toBe(409);
   });
 
   it('does not allow another owner or an unavailable share to change state', async () => {

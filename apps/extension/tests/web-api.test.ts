@@ -53,6 +53,14 @@ describe('extension web API client', () => {
     });
   });
 
+  it('passes a caller-provided abort signal to fetch', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    await api.post('/api/extension/share/stop', { clientMeetingId: 'synthetic' }, 'test-token', controller.signal);
+    expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+  });
+
   it('rejects other origins and propagates network errors', async () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error('offline'));
     vi.stubGlobal('fetch', fetchMock);

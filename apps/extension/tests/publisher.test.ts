@@ -108,5 +108,6 @@ describe('publisher consent and lifecycle', () => {
     FakeSocket.instances.at(-1)!.close();
     expect(hasPublisher(session.id)).toBe(false);
     expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'PUBLISH_STATE', connected: false }));
+    expect(notify.mock.lastCall?.[0]).not.toHaveProperty('status', 'paused');
   });
 });
