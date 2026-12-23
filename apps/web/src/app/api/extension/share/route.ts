@@ -78,3 +78,44 @@ export const POST = withExtensionAuth(async (request: NextRequest, { actor, db }
     return NextResponse.json({ error: 'request_failed' }, { status: 500 });
   }
 });
+
+export const GET = withExtensionAuth(async (request: NextRequest, { actor, db }) => {
+  const clientMeetingId = request.nextUrl.searchParams.get('clientMeetingId');
+  if (!clientMeetingId || clientMeetingId.length > 128) {
+    return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
+  }
+
+  const [meeting] = await db
+    .select({ id: schema.meetings.id, status: schema.meetings.status })
+    .from(schema.meetings)
+    .where(and(eq(schema.meetings.ownerId, actor.userId), eq(schema.meetings.clientMeetingId, clientMeetingId)))
+    .limit(1);
+  if (!meeting) return NextResponse.json({ error: 'not_found' }, { status: 404 });
+
+  const [share] = await db
+    .select({
+      slug: schema.meetingShares.slug,
+      pinPlain: schema.meetingShares.pinPlain,
+      enabled: schema.meetingShares.enabled,
+      status: schema.meetingShares.status,
+      revision: schema.meetingShares.revision,
+      expiresAt: schema.meetingShares.expiresAt,
+    })
+    .from(schema.meetingShares)
+    .where(eq(schema.meetingShares.meetingId, meeting.id))
+    .limit(1);
+  if (!share || !share.pinPlain || !share.enabled || (share.expiresAt && share.expiresAt <= new Date()))
+    return NextResponse.json({ error: 'share_unavailable' }, { status: 409 });
+
+  return NextResponse.json(
+    {
+      meetingId: meeting.id,
+      slug: share.slug,
+      pin: share.pinPlain,
+      status: share.status,
+      meetingStatus: meeting.status,
+      revision: share.revision,
+    },
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
+});

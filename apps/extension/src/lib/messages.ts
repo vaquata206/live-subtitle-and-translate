@@ -11,6 +11,8 @@ export type BackgroundRequest =
   | { type: 'DELETE_SESSION'; sessionId: string }
   | { type: 'SIGN_OUT' }
   | { type: 'SHARE_MEETING'; sessionId: string }
+  | { type: 'PAUSE_SHARE'; sessionId: string }
+  | { type: 'RESUME_SHARE'; sessionId: string }
   | { type: 'RENAME_SPEAKER'; sessionId: string; speaker: number; name: string }
   | { type: 'UPDATE_SUMMARY'; sessionId: string; patch: Partial<SummaryState> };
 
@@ -23,6 +25,8 @@ export interface BackgroundResponses {
   DELETE_SESSION: { ok: true };
   SIGN_OUT: { ok: true } | { ok: false; error: string };
   SHARE_MEETING: { ok: true; url: string; pin: string } | { ok: false; error: string };
+  PAUSE_SHARE: { ok: true; revision: number } | { ok: false; error: string };
+  RESUME_SHARE: { ok: true; revision: number } | { ok: false; error: string };
   RENAME_SPEAKER: { session: Session | null };
   UPDATE_SUMMARY: { session: Session | null };
 }
@@ -40,7 +44,7 @@ export type BroadcastEvent =
   | { type: 'SEGMENT_TRANSLATED'; sessionId: string; id: string; translation?: string; error?: string }
   | { type: 'SESSION_UPDATED'; session: Session }
   | { type: 'CAPTURE_STATE'; state: CaptureState }
-  | { type: 'PUBLISH_STATE'; sessionId: string; connected: boolean; message?: string };
+  | { type: 'PUBLISH_STATE'; sessionId: string; connected: boolean; status?: 'active' | 'paused'; message?: string };
 
 export type AnyMessage = BackgroundRequest | OffscreenRequest | BroadcastEvent;
 
@@ -62,6 +66,8 @@ const BACKGROUND_TYPES = new Set<string>([
   'DELETE_SESSION',
   'SIGN_OUT',
   'SHARE_MEETING',
+  'PAUSE_SHARE',
+  'RESUME_SHARE',
   'RENAME_SPEAKER',
   'UPDATE_SUMMARY',
 ]);

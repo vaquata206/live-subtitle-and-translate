@@ -190,7 +190,7 @@ export async function closePublisher(sessionId: string): Promise<void> {
       },
       { once: true },
     );
-    socket.close(1000, 'meeting ended');
+    socket.close(1000, 'publisher disconnected');
   });
 }
 

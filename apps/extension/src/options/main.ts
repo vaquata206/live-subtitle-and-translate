@@ -21,6 +21,7 @@ import {
   loadExtensionAuth,
   parseOAuthCompletion,
   saveExtensionAuth,
+  webApi,
   type ExtensionAuthSession,
 } from '../lib/extension-auth';
 
@@ -269,14 +270,7 @@ logoutButton.addEventListener('click', async () => {
   if (extensionAuth) {
     try {
       if (!revokePermission || !(await revokePermission)) throw new Error('Permission not granted');
-      const webOrigin = getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL);
-      const response = await fetch(new URL('/api/auth/extension/signout', webOrigin), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: extensionAuth.accessToken }),
-        credentials: 'omit',
-        cache: 'no-store',
-      });
+      const response = await webApi.post('/api/auth/extension/signout', { token: extensionAuth.accessToken });
       if (!response.ok) throw new Error('Token revocation failed');
       serverRevoked = true;
     } catch {

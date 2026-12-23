@@ -21,7 +21,9 @@ vi.mock('../src/lib/auth/entitlements', () => ({
 }));
 
 import { NextRequest } from 'next/server';
-import { POST } from '../src/app/api/extension/share/route';
+import { GET, POST } from '../src/app/api/extension/share/route';
+import { POST as pauseShare } from '../src/app/api/extension/share/pause/route';
+import { POST as resumeShare } from '../src/app/api/extension/share/resume/route';
 import { PUT } from '../src/app/api/meetings/[id]/share/route';
 import { hashSharePin } from '../src/lib/shares/pin';
 
@@ -271,5 +273,183 @@ describe('extension share authorization', () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it('pauses and resumes the same owner meeting with revisioned idempotency', async () => {
+    const meetingId = '00000000-0000-4000-8000-000000000001';
+    const makeQuery = (rows: unknown[]) => {
+      const query = { from: () => query, where: () => query, for: () => query, limit: async () => rows };
+      return query;
+    };
+    const update = vi.fn(() => ({ set: () => ({ where: async () => undefined }) }));
+    let share = { status: 'active', revision: 1, enabled: true, expiresAt: null };
+    const tx = {
+      select: vi.fn(() => {
+        const next = share ? (tx.select.mock.calls.length === 1 ? [{ id: meetingId, status: 'live' }] : [share]) : [];
+        return makeQuery(next);
+      }),
+      update,
+    };
+    mocks.transaction.mockImplementation(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx));
+
+    const pauseResponse = await pauseShare(
+      new NextRequest('http://localhost/api/extension/share/pause', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'pause', clientMeetingId: 'local-123', revision: 1 }),
+      }),
+    );
+    expect(pauseResponse.status).toBe(200);
+    expect(await pauseResponse.json()).toEqual({ status: 'paused', revision: 2 });
+    expect(update).toHaveBeenCalled();
+
+    share = { status: 'paused', revision: 2, enabled: true, expiresAt: null };
+    tx.select.mockClear();
+    const staleResponse = await pauseShare(
+      new NextRequest('http://localhost/api/extension/share/pause', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'pause', clientMeetingId: 'local-123', revision: 1 }),
+      }),
+    );
+    expect(staleResponse.status).toBe(409);
+    expect(await staleResponse.json()).toEqual({ error: 'stale_revision', revision: 2 });
+
+    const resumeTx = {
+      select: vi
+        .fn()
+        .mockImplementationOnce(() => makeQuery([{ id: meetingId, status: 'live' }]))
+        .mockImplementationOnce(() => makeQuery([{ status: 'paused', revision: 2, enabled: true, expiresAt: null }])),
+      update,
+    };
+    mocks.transaction.mockImplementation(async (fn: (value: typeof resumeTx) => Promise<unknown>) => fn(resumeTx));
+    const resumeResponse = await resumeShare(
+      new NextRequest('http://localhost/api/extension/share/resume', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'resume', clientMeetingId: 'local-123', revision: 2 }),
+      }),
+    );
+    expect(resumeResponse.status).toBe(200);
+    expect(await resumeResponse.json()).toEqual({ status: 'active', revision: 3 });
+  });
+
+  it.each([
+    ['pause', pauseShare],
+    ['resume', resumeShare],
+  ] as const)('rejects a %s request without a revision before modifying a share', async (action, handler) => {
+    const response = await handler(
+      new NextRequest(`http://localhost/api/extension/share/${action}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action, clientMeetingId: 'local-123' }),
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'invalid_input' });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pause', pauseShare, 'active', 3, 1],
+    ['resume', resumeShare, 'paused', 4, 2],
+  ] as const)(
+    'does not let a stale %s request reverse a newer transition',
+    async (action, handler, status, currentRevision, staleRevision) => {
+      const makeQuery = (rows: unknown[]) => {
+        const query = { from: () => query, where: () => query, for: () => query, limit: async () => rows };
+        return query;
+      };
+      const update = vi.fn();
+      const tx = {
+        select: vi
+          .fn()
+          .mockImplementationOnce(() => makeQuery([{ id: '00000000-0000-4000-8000-000000000001', status: 'live' }]))
+          .mockImplementationOnce(() =>
+            makeQuery([{ status, revision: currentRevision, enabled: true, expiresAt: null }]),
+          ),
+        update,
+      };
+      mocks.transaction.mockImplementation(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx));
+      const response = await handler(
+        new NextRequest(`http://localhost/api/extension/share/${action}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ action, clientMeetingId: 'local-123', revision: staleRevision }),
+        }),
+      );
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'stale_revision', revision: currentRevision });
+      expect(update).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['live', 'ended'] as const)(
+    'returns independent share and meeting status for a %s meeting',
+    async (status) => {
+      const meetingId = '00000000-0000-4000-8000-000000000001';
+      const makeQuery = (rows: unknown[]) => {
+        const query = { from: () => query, where: () => query, limit: async () => rows };
+        return query;
+      };
+      mocks.select.mockReturnValueOnce(makeQuery([{ id: meetingId, status }])).mockReturnValueOnce(
+        makeQuery([
+          {
+            slug: 'abcdefghijklmnop',
+            pinPlain: '012345',
+            enabled: true,
+            status: 'active',
+            revision: 7,
+            expiresAt: null,
+          },
+        ]),
+      );
+      const response = await GET(
+        new NextRequest('http://localhost/api/extension/share?clientMeetingId=local-123', {
+          headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        meetingId,
+        slug: 'abcdefghijklmnop',
+        pin: '012345',
+        status: 'active',
+        meetingStatus: status,
+        revision: 7,
+      });
+    },
+  );
+
+  it('denies resume missing an entitlement and rejects cross-owner pause', async () => {
+    mocks.resolveEffectiveUserEntitlements.mockResolvedValueOnce(
+      resolveEntitlements({ code: 'test', features: { 'publish.live': true, 'share.pin_link': false } }),
+    );
+    const resumeResponse = await resumeShare(
+      new NextRequest('http://localhost/api/extension/share/resume', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'resume', clientMeetingId: 'local-123', revision: 1 }),
+      }),
+    );
+    expect(resumeResponse.status).toBe(403);
+    expect(await resumeResponse.json()).toEqual({ error: 'forbidden', feature: 'share.pin_link' });
+
+    const makeQuery = (rows: unknown[]) => {
+      const query = { from: () => query, where: () => query, for: () => query, limit: async () => rows };
+      return query;
+    };
+    mocks.transaction.mockImplementation(async (fn: (value: unknown) => Promise<unknown>) =>
+      fn({ select: () => makeQuery([]), update: vi.fn() }),
+    );
+    const pauseResponse = await pauseShare(
+      new NextRequest('http://localhost/api/extension/share/pause', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${'T'.repeat(43)}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'pause', clientMeetingId: 'someone-elses-meeting', revision: 1 }),
+      }),
+    );
+    expect(pauseResponse.status).toBe(409);
+    expect(await pauseResponse.json()).toEqual({ error: 'meeting_not_live' });
   });
 });

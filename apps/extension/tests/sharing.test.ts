@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaptureState, Session } from '@lst/core/types';
 import type { BackgroundRequest, BroadcastEvent } from '../src/lib/messages';
 
@@ -11,7 +11,8 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   get: vi.fn(),
 }));
-vi.mock('../src/lib/extension-auth', () => ({
+vi.mock('../src/lib/extension-auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/lib/extension-auth')>()),
   loadExtensionAuth: mocks.loadAuth,
   extensionAuthStatus: () => 'signed_in',
   getWebAppOrigin: () => 'https://web.example.test',
@@ -44,6 +45,10 @@ async function event(message: BroadcastEvent) {
 }
 
 describe('explicit sharing service worker flow', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
@@ -72,6 +77,7 @@ describe('explicit sharing service worker flow', () => {
       mocks.hasPublisher.mockReturnValue(false);
     });
     mocks.publish.mockResolvedValue(undefined);
+    vi.stubEnv('VITE_WEB_APP_URL', 'https://web.example.test');
     fetchMock.mockReset().mockImplementation(async () =>
       Response.json({
         meetingId,
@@ -180,6 +186,60 @@ describe('explicit sharing service worker flow', () => {
       startedAt: session.startedAt,
     });
     expect(String(fetchMock.mock.calls[0][0])).not.toContain('012345');
+  });
+
+  it('reads the current revision when an older saved share does not contain one', async () => {
+    storage[`share:${session.id}`] = { pin: '012345', slug: 'abcdefghijklmnop', meetingId };
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json({
+          meetingId,
+          slug: 'abcdefghijklmnop',
+          pin: '012345',
+          status: 'active',
+          meetingStatus: 'live',
+          revision: 7,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ status: 'paused', revision: 8 }));
+    expect(await request({ type: 'PAUSE_SHARE', sessionId: session.id })).toEqual({ ok: true, revision: 8 });
+    expect(String(fetchMock.mock.calls[0][0])).toContain('clientMeetingId=');
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      action: 'pause',
+      clientMeetingId: session.id,
+      revision: 7,
+    });
+  });
+
+  it('uses the recovered revision to resume an older saved share', async () => {
+    storage[`share:${session.id}`] = { pin: '012345', slug: 'abcdefghijklmnop', meetingId };
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json({
+          meetingId,
+          slug: 'abcdefghijklmnop',
+          pin: '012345',
+          status: 'paused',
+          meetingStatus: 'live',
+          revision: 7,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ status: 'active', revision: 8 }));
+    expect(await request({ type: 'RESUME_SHARE', sessionId: session.id })).toEqual({ ok: true, revision: 8 });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      action: 'resume',
+      clientMeetingId: session.id,
+      revision: 7,
+    });
+    expect(mocks.connect).toHaveBeenCalledOnce();
+  });
+
+  it.each(['PAUSE_SHARE', 'RESUME_SHARE'] as const)('does not send %s without a confirmed revision', async (type) => {
+    storage[`share:${session.id}`] = { pin: '012345', slug: 'abcdefghijklmnop', meetingId };
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }));
+    expect(await request({ type, sessionId: session.id })).toMatchObject({ ok: false });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].method).toBeUndefined();
   });
 
   it('reports network/realtime failures and can retry without stopping capture', async () => {

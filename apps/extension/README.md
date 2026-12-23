@@ -70,6 +70,7 @@ Nếu mất kết nối khi dừng hoặc đăng xuất và máy chủ không x�
 ### Kiến trúc và xem lại cuộc họp
 
 - `apps/realtime` là service Node.js/Fastify riêng, nhận event có version từ extension qua WebSocket `/v1/publish`. Service lưu event có sequence vào PostgreSQL; server chỉ xác nhận event sau khi lưu bền vững. Web Next.js xử lý đăng nhập, API cuộc họp, kiểm tra PIN và quyền đọc.
+- Các yêu cầu HTTP tới web dùng API client chung dựa trên `fetch`: URL ban đầu phải cùng origin đã cấu hình, không gửi cookie hay dùng cache. Client trả nguyên response, giữ xử lý redirect mặc định của `fetch` và không tự retry; từng luồng xử lý lỗi và xác thực riêng, bao gồm đăng xuất gửi token trong body.
 - PostgreSQL là nguồn dữ liệu chuẩn. Giai đoạn này chỉ chạy tối đa một instance/một process realtime; sau commit, service phát SSE trực tiếp tới viewer qua registry kết nối trong bộ nhớ, không thêm Redis Pub/Sub hay service khác cho luồng này. Khi kết nối lại, viewer nhận phần thiếu theo sequence từ PostgreSQL trong thời hạn replay 24 giờ hoặc tải snapshot mới nếu cần.
 - Restart/deploy realtime làm gián đoạn kết nối live vì chỉ có một instance; extension và viewer cần tự kết nối lại. Đây là giới hạn của thiết kế giai đoạn này.
 - Chủ cuộc họp có thể đăng nhập website, mở **Cuộc họp** để xem lại metadata và nội dung đã lưu, gồm cả cuộc họp đã kết thúc, theo quyền và thời hạn lưu của tài khoản. Chỉ dữ liệu phát sinh sau khi server chấp nhận chia sẻ được tải lên; phiên chỉ lưu cục bộ và transcript có trước thời điểm chia sẻ không xuất hiện trên website.

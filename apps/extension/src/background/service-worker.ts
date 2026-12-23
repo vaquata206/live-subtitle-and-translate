@@ -8,8 +8,8 @@ import {
   type OffscreenRequest,
 } from '../lib/messages';
 import { loadSettings } from '../lib/settings';
-import { getWebAppOrigin, loadExtensionAuth, extensionAuthStatus } from '../lib/extension-auth';
-import { ExtensionShareResponseSchema } from '@lst/protocol/auth';
+import { getWebAppOrigin, loadExtensionAuth, extensionAuthStatus, webApi } from '../lib/extension-auth';
+import { ExtensionShareResponseSchema, ExtensionShareStatusSchema } from '@lst/protocol/auth';
 import { newId } from '@lst/core/id';
 import { applyFinalSegment, applyTranslation, createSession, renameSpeaker } from '@lst/core/transcript/session';
 import type { CaptureState, CaptureStatus } from '@lst/core/types';
@@ -206,16 +206,7 @@ async function endRemoteShare(sessionId: string): Promise<void> {
   }
   const auth = await loadExtensionAuth();
   if (!auth) throw new Error('Phiên đăng nhập không còn hiệu lực để kết thúc chia sẻ.');
-  const response = await fetch(
-    new URL('/api/extension/share/stop', getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL)),
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${auth.accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientMeetingId: sessionId }),
-      credentials: 'omit',
-      cache: 'no-store',
-    },
-  );
+  const response = await webApi.post('/api/extension/share/stop', { clientMeetingId: sessionId }, auth.accessToken);
   if (!response.ok) throw new Error('Không thể xác nhận kết thúc chia sẻ trên máy chủ.');
   await chrome.storage.session.remove(key);
 }
@@ -240,6 +231,173 @@ async function finishSession(sessionId: string | undefined): Promise<string | un
 let sharing: Promise<BackgroundResponses['SHARE_MEETING']> | undefined;
 let signingOut = false;
 
+/**
+ * Stops forwarding for the local session and asks the server to pause its share.
+ * Reports the confirmed server revision or an error; local forwarding stays stopped on failure.
+ * Storage or publisher failures before the server request can reject the promise.
+ */
+async function pauseShare(sessionId: string): Promise<BackgroundResponses['PAUSE_SHARE']> {
+  // Stop forwarding immediately; only the confirmed server state is reported back to the UI.
+  publishFromSeconds = Infinity;
+  sharedSegments.clear();
+  await closePublisher(sessionId);
+
+  const auth = await loadExtensionAuth();
+  if (!auth || extensionAuthStatus(auth) !== 'signed_in') {
+    return { ok: false, error: 'Phiên đăng nhập không còn hiệu lực để dừng chia sẻ.' };
+  }
+  const key = `share:${sessionId}`;
+  const saved = (await chrome.storage.session.get(key))[key] as
+    { pin: string; slug?: string; meetingId?: string; status?: 'active' | 'paused'; revision?: number } | undefined;
+  if (!saved?.slug) return { ok: false, error: 'Meeting này chưa có chia sẻ đang hoạt động.' };
+  // Older saved shares may lack a revision; use the server's value rather than guessing.
+  const revision = saved.revision ?? (await readShareStatus(sessionId, auth.accessToken))?.revision;
+  if (revision === undefined || !Number.isSafeInteger(revision) || revision < 1) {
+    return { ok: false, error: 'Không thể xác nhận phiên bản chia sẻ. Hãy thử lại.' };
+  }
+
+  try {
+    const response = await webApi.post(
+      '/api/extension/share/pause',
+      { action: 'pause', clientMeetingId: sessionId, revision },
+      auth.accessToken,
+    );
+    if (!response.ok) {
+      // The server may already have applied the transition despite an unsuccessful response.
+      const retryStatus = await readShareStatus(sessionId, auth.accessToken);
+      if (retryStatus?.status === 'paused') {
+        await chrome.storage.session.set({ [key]: { ...saved, status: 'paused', revision: retryStatus.revision } });
+        return { ok: true, revision: retryStatus.revision };
+      }
+      return { ok: false, error: 'Không thể xác nhận đã dừng chia sẻ. Hãy thử lại.' };
+    }
+    const data = await response.json();
+    if (typeof data.revision !== 'number') return { ok: false, error: 'Máy chủ trả trạng thái dừng không hợp lệ.' };
+    await chrome.storage.session.set({ [key]: { ...saved, status: 'paused', revision: data.revision } });
+    broadcast({
+      type: 'PUBLISH_STATE',
+      sessionId,
+      connected: false,
+      status: 'paused',
+      message: 'Chia sẻ đã tạm dừng.',
+    });
+    return { ok: true, revision: data.revision };
+  } catch {
+    const retryStatus = await readShareStatus(sessionId, auth.accessToken);
+    if (retryStatus?.status === 'paused') {
+      await chrome.storage.session.set({ [key]: { ...saved, status: 'paused', revision: retryStatus.revision } });
+      broadcast({
+        type: 'PUBLISH_STATE',
+        sessionId,
+        connected: false,
+        status: 'paused',
+        message: 'Chia sẻ đã tạm dừng.',
+      });
+      return { ok: true, revision: retryStatus.revision };
+    }
+    return { ok: false, error: 'Không kết nối được máy chủ để dừng chia sẻ.' };
+  }
+}
+
+/**
+ * Reads and validates the server share state for a local session and access token.
+ * Returns null if the state cannot be retrieved or does not match the protocol schema.
+ */
+async function readShareStatus(sessionId: string, accessToken: string) {
+  try {
+    const response = await webApi.get(
+      `/api/extension/share?clientMeetingId=${encodeURIComponent(sessionId)}`,
+      accessToken,
+    );
+    if (!response.ok) return null;
+    const parsed = ExtensionShareStatusSchema.safeParse(await response.json());
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resumes the local session's share after confirming it is still live on the server.
+ * Reports the confirmed revision or an error if the transition or realtime connection fails.
+ * Storage failures before the server request can reject the promise.
+ */
+async function resumeShare(sessionId: string): Promise<BackgroundResponses['RESUME_SHARE']> {
+  const state = await getState();
+  if (!isActive(state) || state.sessionId !== sessionId) {
+    return { ok: false, error: 'Chỉ tiếp tục chia sẻ trong phiên đang ghi.' };
+  }
+  const auth = await loadExtensionAuth();
+  if (!auth || extensionAuthStatus(auth) !== 'signed_in') {
+    return { ok: false, error: 'Phiên đăng nhập không còn hiệu lực để tiếp tục chia sẻ.' };
+  }
+  if (!auth.realtimeUrl) return { ok: false, error: 'Máy chủ chưa cấu hình kết nối realtime.' };
+  const key = `share:${sessionId}`;
+  const saved = (await chrome.storage.session.get(key))[key] as
+    { pin: string; slug?: string; meetingId?: string; status?: 'active' | 'paused'; revision?: number } | undefined;
+  if (!saved?.slug) return { ok: false, error: 'Meeting này chưa có chia sẻ để tiếp tục.' };
+  // Older saved shares may lack a revision; use the server's value rather than guessing.
+  const revision = saved.revision ?? (await readShareStatus(sessionId, auth.accessToken))?.revision;
+  if (revision === undefined || !Number.isSafeInteger(revision) || revision < 1) {
+    return { ok: false, error: 'Không thể xác nhận phiên bản chia sẻ. Hãy thử lại.' };
+  }
+
+  try {
+    const response = await webApi.post(
+      '/api/extension/share/resume',
+      { action: 'resume', clientMeetingId: sessionId, revision },
+      auth.accessToken,
+    );
+    if (response.status === 403) return { ok: false, error: 'Gói hiện tại không còn quyền tiếp tục chia sẻ.' };
+    if (!response.ok) {
+      // Reconcile an uncertain transition before reconnecting the publisher.
+      const retryStatus = await readShareStatus(sessionId, auth.accessToken);
+      if (retryStatus?.status === 'active' && retryStatus.meetingStatus === 'live') {
+        const session = await sessionStore.get(sessionId);
+        if (session && saved.meetingId) {
+          await chrome.storage.session.set({ [key]: { ...saved, status: 'active', revision: retryStatus.revision } });
+          await connectPublisher(session, saved.meetingId, auth.accessToken, auth.realtimeUrl);
+          sharedSegments.clear();
+          // Do not publish utterances that began while sharing was paused.
+          publishFromSeconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
+          broadcast({ type: 'PUBLISH_STATE', sessionId, connected: true, status: 'active' });
+          return { ok: true, revision: retryStatus.revision };
+        }
+      }
+      return { ok: false, error: 'Không thể xác nhận tiếp tục chia sẻ. Hãy thử lại.' };
+    }
+    const data = await response.json();
+    if (typeof data.revision !== 'number') return { ok: false, error: 'Máy chủ trả trạng thái tiếp tục không hợp lệ.' };
+    const session = await sessionStore.get(sessionId);
+    if (!session) return { ok: false, error: 'Không tìm thấy phiên đang ghi.' };
+    await chrome.storage.session.set({ [key]: { ...saved, status: 'active', revision: data.revision } });
+    if (!saved.meetingId) return { ok: false, error: 'Thiếu định danh meeting đã chia sẻ.' };
+    await connectPublisher(session, saved.meetingId, auth.accessToken, auth.realtimeUrl);
+    sharedSegments.clear();
+    publishFromSeconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
+    broadcast({ type: 'PUBLISH_STATE', sessionId, connected: true, status: 'active' });
+    return { ok: true, revision: data.revision };
+  } catch {
+    const retryStatus = await readShareStatus(sessionId, auth.accessToken);
+    if (retryStatus?.status === 'active' && retryStatus.meetingStatus === 'live') {
+      const session = await sessionStore.get(sessionId);
+      if (session && saved.meetingId) {
+        try {
+          await chrome.storage.session.set({ [key]: { ...saved, status: 'active', revision: retryStatus.revision } });
+          await connectPublisher(session, saved.meetingId, auth.accessToken, auth.realtimeUrl);
+          sharedSegments.clear();
+          publishFromSeconds = Math.max(0, (Date.now() - session.startedAt) / 1000);
+          broadcast({ type: 'PUBLISH_STATE', sessionId, connected: true, status: 'active' });
+          return { ok: true, revision: retryStatus.revision };
+        } catch {
+          return { ok: false, error: 'Không kết nối được realtime khi tiếp tục chia sẻ.' };
+        }
+      }
+    }
+    return { ok: false, error: 'Không kết nối được realtime khi tiếp tục chia sẻ.' };
+  }
+}
+
 async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHARE_MEETING']> {
   const state = await getState();
   if (!isActive(state) || state.sessionId !== sessionId) return { ok: false, error: 'Chỉ chia sẻ phiên đang ghi.' };
@@ -251,7 +409,8 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
   const session = await sessionStore.get(sessionId);
   if (!session) return { ok: false, error: 'Không tìm thấy phiên đang ghi.' };
   const key = `share:${sessionId}`;
-  const saved = (await chrome.storage.session.get(key))[key] as { pin: string; slug?: string } | undefined;
+  const saved = (await chrome.storage.session.get(key))[key] as
+    { pin: string; slug?: string; meetingId?: string; status?: 'active' | 'paused'; revision?: number } | undefined;
   if (hasPublisher(sessionId) && saved?.slug) {
     return {
       ok: true,
@@ -259,21 +418,20 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
       pin: saved.pin,
     };
   }
+  // A timed-out request may still create a server share that must be stopped later.
   await chrome.storage.session.set({ [key]: { pin: saved?.pin ?? '', attempted: true } });
   let response: Response;
   try {
-    response = await fetch(new URL('/api/extension/share', getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL)), {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${auth.accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    response = await webApi.post(
+      '/api/extension/share',
+      {
         clientMeetingId: session.id,
         title: session.title,
         sourceLanguage: session.sourceLanguage,
         startedAt: session.startedAt,
-      }),
-      credentials: 'omit',
-      cache: 'no-store',
-    });
+      },
+      auth.accessToken,
+    );
   } catch {
     return { ok: false, error: 'Không kết nối được máy chủ chia sẻ. Hãy thử lại.' };
   }
@@ -295,7 +453,16 @@ async function shareMeeting(sessionId: string): Promise<BackgroundResponses['SHA
   const parsed = ExtensionShareResponseSchema.safeParse(data);
   if (!parsed.success) return { ok: false, error: 'Máy chủ trả kết quả chia sẻ không hợp lệ.' };
   const pin = parsed.data.pin;
-  await chrome.storage.session.set({ [key]: { pin, slug: parsed.data.slug, attempted: true } });
+  await chrome.storage.session.set({
+    [key]: {
+      pin,
+      slug: parsed.data.slug,
+      meetingId: parsed.data.meetingId,
+      status: parsed.data.status ?? 'active',
+      ...(parsed.data.revision === undefined ? {} : { revision: parsed.data.revision }),
+      attempted: true,
+    },
+  });
   try {
     await connectPublisher(session, parsed.data.meetingId, auth.accessToken, auth.realtimeUrl);
   } catch {
@@ -393,6 +560,10 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
         sharing = undefined;
       });
       return sharing;
+    case 'PAUSE_SHARE':
+      return pauseShare(msg.sessionId);
+    case 'RESUME_SHARE':
+      return resumeShare(msg.sessionId);
     case 'RENAME_SPEAKER': {
       const session = await sessionStore.update(msg.sessionId, (s) => renameSpeaker(s, msg.speaker, msg.name));
       if (session) {

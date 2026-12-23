@@ -74,10 +74,30 @@ export const ExtensionShareResponseSchema = z
     meetingId: z.uuid(),
     slug: z.string().min(16).max(64),
     pin: z.string().regex(/^\d{6,12}$/),
+    status: z.enum(['active', 'paused']).optional(),
+    meetingStatus: z.enum(['live', 'ended']).optional(),
+    revision: z.number().int().positive().optional(),
   })
   .strict();
 
 export const ExtensionShareStopSchema = z.object({ clientMeetingId: z.string().min(1).max(128) }).strict();
+export const ExtensionShareControlSchema = z
+  .object({
+    action: z.enum(['pause', 'resume']),
+    clientMeetingId: z.string().min(1).max(128),
+    revision: z.number().int().positive(),
+  })
+  .strict();
+export const ExtensionShareStatusSchema = z
+  .object({
+    meetingId: z.uuid(),
+    slug: z.string().min(16).max(64),
+    pin: z.string().regex(/^\d{6,12}$/),
+    status: z.enum(['active', 'paused']),
+    meetingStatus: z.enum(['live', 'ended']),
+    revision: z.number().int().positive(),
+  })
+  .strict();
 
 export const GoogleTokenResponseSchema = z.object({
   access_token: z.string().min(1).max(8192),

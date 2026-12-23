@@ -5,6 +5,8 @@ import {
   ExtensionOAuthCompletionSchema,
   ExtensionShareRequestSchema,
   ExtensionShareResponseSchema,
+  ExtensionShareControlSchema,
+  ExtensionShareStatusSchema,
   ExtensionTokenRevokeSchema,
   GoogleExtensionLoginQuerySchema,
   MeetingShareUpdateSchema,
@@ -28,6 +30,36 @@ describe('role administration schemas', () => {
     expect(ExtensionShareResponseSchema.safeParse(response).success).toBe(true);
     expect(ExtensionShareResponseSchema.safeParse({ ...response, pin: undefined }).success).toBe(false);
     expect(ExtensionShareResponseSchema.safeParse({ ...response, token: 'T'.repeat(43) }).success).toBe(false);
+  });
+  it('validates pause/resume and share status contracts', () => {
+    expect(
+      ExtensionShareControlSchema.safeParse({
+        action: 'pause',
+        clientMeetingId: 'local',
+        revision: 3,
+      }).success,
+    ).toBe(true);
+    expect(
+      ExtensionShareControlSchema.safeParse({ action: 'resume', clientMeetingId: 'local', revision: 3 }).success,
+    ).toBe(true);
+    expect(
+      ExtensionShareControlSchema.safeParse({ action: 'end', clientMeetingId: 'local', revision: 3 }).success,
+    ).toBe(false);
+    expect(
+      ExtensionShareStatusSchema.safeParse({
+        meetingId: '00000000-0000-4000-8000-000000000001',
+        slug: 'abcdefghijklmnop',
+        pin: '123456',
+        status: 'paused',
+        meetingStatus: 'live',
+        revision: 4,
+      }).success,
+    ).toBe(true);
+  });
+  it.each([undefined, null, 0, -1, 1.5, '2'])('rejects invalid pause/resume revision %s', (revision) => {
+    for (const action of ['pause', 'resume']) {
+      expect(ExtensionShareControlSchema.safeParse({ action, clientMeetingId: 'local', revision }).success).toBe(false);
+    }
   });
   it('accepts a role with known delegated permissions', () => {
     expect(

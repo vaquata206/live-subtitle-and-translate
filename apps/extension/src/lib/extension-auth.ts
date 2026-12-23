@@ -1,4 +1,5 @@
 import { ExtensionAccountSchema, ExtensionOAuthCompletionSchema } from '@lst/protocol/auth';
+import { createWebApi } from './web-api';
 
 const SESSION_KEY = 'extensionAuth';
 
@@ -47,6 +48,8 @@ export function getWebAppOrigin(value: string | undefined): string {
   }
   return url.origin;
 }
+
+export const webApi = createWebApi(() => getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL));
 
 export function createOAuthState() {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -181,12 +184,7 @@ export async function clearExtensionAuth() {
 }
 
 export async function fetchExtensionAccount(session: ExtensionAuthSession) {
-  const origin = getWebAppOrigin(import.meta.env.VITE_WEB_APP_URL);
-  const response = await fetch(new URL('/api/auth/extension/account', origin), {
-    headers: { Authorization: `Bearer ${session.accessToken}` },
-    credentials: 'omit',
-    cache: 'no-store',
-  });
+  const response = await webApi.get('/api/auth/extension/account', session.accessToken);
   if (response.status === 401)
     throw new ExtensionAuthError('expired', 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.');
   if (!response.ok) throw new ExtensionAuthError('account_failed', 'Không tải được thông tin tài khoản.');

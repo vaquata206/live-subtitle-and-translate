@@ -18,6 +18,8 @@ export interface PublishSession {
   meetingId: string;
   /** Highest sequence number already durably stored. */
   ackedSeq: number;
+  /** Share revision captured by this publisher; stale sockets cannot publish after pause/resume. */
+  shareRevision?: number;
   principal?: Principal;
 }
 

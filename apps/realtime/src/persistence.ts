@@ -128,11 +128,21 @@ async function validateShareAndFeatures(db: Reader, session: PublishSession) {
   if (!session.principal) throw new PublishDeniedError();
   await validatePrincipal(db, session.principal);
   const [share] = await db
-    .select({ enabled: meetingShares.enabled, expiresAt: meetingShares.expiresAt })
+    .select({
+      enabled: meetingShares.enabled,
+      expiresAt: meetingShares.expiresAt,
+      status: meetingShares.status,
+      revision: meetingShares.revision,
+    })
     .from(meetingShares)
     .where(eq(meetingShares.meetingId, session.meetingId))
     .limit(1);
-  if (!share?.enabled || (share.expiresAt && share.expiresAt.getTime() <= Date.now())) {
+  if (
+    !share?.enabled ||
+    share.status !== 'active' ||
+    (share.expiresAt && share.expiresAt.getTime() <= Date.now()) ||
+    (session.shareRevision !== undefined && share.revision !== session.shareRevision)
+  ) {
     throw new PublishDeniedError();
   }
   await resolvePublishFeature(db, session.principal.userId);
@@ -185,7 +195,13 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
         if (!meeting || meeting.ownerId !== principal.userId || meeting.status !== 'live') {
           throw new PublishDeniedError('Meeting cannot be resumed');
         }
-        const session = { meetingId: meeting.id, ackedSeq: meeting.lastSeq, principal };
+        const [share] = await db
+          .select({ revision: meetingShares.revision })
+          .from(meetingShares)
+          .where(eq(meetingShares.meetingId, meeting.id))
+          .limit(1);
+        if (!share) throw new PublishDeniedError();
+        const session = { meetingId: meeting.id, ackedSeq: meeting.lastSeq, shareRevision: share.revision, principal };
         await validateShareAndFeatures(db, session);
         // The committed database sequence, not the client's resume hint, determines the next accepted event.
         return session;

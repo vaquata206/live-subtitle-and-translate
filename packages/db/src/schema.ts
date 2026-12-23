@@ -293,6 +293,7 @@ export const usageEvents = pgTable(
 // ---------- Meetings ----------
 
 export const meetingStatus = pgEnum('meeting_status', ['live', 'ended']);
+export const meetingShareStatus = pgEnum('meeting_share_status', ['active', 'paused']);
 
 export const meetings = pgTable(
   'meetings',
@@ -330,6 +331,9 @@ export const meetingShares = pgTable('meeting_shares', {
   pinHash: text('pin_hash'),
   pinPlain: text('pin_plain'),
   enabled: boolean('enabled').notNull().default(true),
+  status: meetingShareStatus('status').notNull().default('active'),
+  revision: integer('revision').notNull().default(1),
+  pausedAt: timestamp('paused_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   allowTranscriptAfter: boolean('allow_transcript_after').notNull().default(true),
   allowDownload: boolean('allow_download').notNull().default(false),

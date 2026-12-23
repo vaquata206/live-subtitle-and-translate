@@ -52,6 +52,85 @@ describe('share PIN upgrade (integration)', () => {
   });
 });
 
+describe('PR10a.1 share state upgrade (integration)', () => {
+  it('preserves existing meetings and shares while adding independent share state', async () => {
+    const temporary = await createTemporaryDatabase();
+    const client = postgres(temporary.url, { max: 1, prepare: false });
+    let subset: Awaited<ReturnType<typeof createMigrationFolderThrough>> | undefined;
+    try {
+      await client.unsafe(readFileSync(resolve(import.meta.dirname, '../sql/000_extensions.sql'), 'utf8'));
+      subset = await createMigrationFolderThrough(resolve(import.meta.dirname, '../drizzle'), '0008_loud_gabe_jones');
+      const db = drizzle(client);
+      await migrate(db, { migrationsFolder: subset.folder });
+
+      const userId = '00000000-0000-4000-8000-000000000091';
+      const fixtures = [
+        { id: '00000000-0000-4000-8000-000000000092', status: 'live', enabled: true },
+        { id: '00000000-0000-4000-8000-000000000093', status: 'live', enabled: false },
+        { id: '00000000-0000-4000-8000-000000000094', status: 'ended', enabled: true },
+      ];
+      await client.unsafe('INSERT INTO users (id, email) VALUES ($1, $2)', [userId, 'synthetic-state@example.test']);
+      for (const [index, fixture] of fixtures.entries()) {
+        await client.unsafe(
+          `INSERT INTO meetings (id, owner_id, client_meeting_id, title, source_language, started_at, status, last_seq)
+           VALUES ($1, $2, $3, $4, $5, '2026-01-01T00:00:00Z', $6::meeting_status, $7)`,
+          [fixture.id, userId, `synthetic-client-${index}`, 'Synthetic', 'en', fixture.status, 10 + index],
+        );
+        await client.unsafe(
+          `INSERT INTO meeting_shares
+             (meeting_id, slug, pin_hash, pin_plain, enabled, expires_at, allow_transcript_after, allow_download, version)
+           VALUES ($1, $2, $3, $4, $5, '2030-01-01T00:00:00Z', $6, $7, $8)`,
+          [
+            fixture.id,
+            `synthetic-state-slug-${index}`,
+            `synthetic-hash-${index}`,
+            '012345',
+            fixture.enabled,
+            false,
+            true,
+            3,
+          ],
+        );
+      }
+
+      const existingRows = () =>
+        client.unsafe(`
+          SELECT m.id, m.owner_id, m.client_meeting_id, m.status AS meeting_status, m.last_seq,
+                 s.slug, s.pin_hash, s.pin_plain, s.enabled, s.expires_at,
+                 s.allow_transcript_after, s.allow_download, s.version
+          FROM meetings m JOIN meeting_shares s ON s.meeting_id = m.id ORDER BY m.id
+        `);
+      const before = await existingRows();
+      await migrate(db, { migrationsFolder: resolve(import.meta.dirname, '../drizzle') });
+      expect(await existingRows()).toEqual(before);
+      expect(await client.unsafe('SELECT status, revision, paused_at FROM meeting_shares ORDER BY meeting_id')).toEqual(
+        fixtures.map(() => ({ status: 'active', revision: 1, paused_at: null })),
+      );
+
+      await client.unsafe(
+        "UPDATE meeting_shares SET status = 'paused', revision = 2, paused_at = now() WHERE meeting_id = $1",
+        [fixtures[0].id],
+      );
+      expect(await existingRows()).toEqual(before);
+      const [paused] = await client.unsafe<{ status: string; revision: number; has_paused_at: boolean }[]>(
+        'SELECT status, revision, paused_at IS NOT NULL AS has_paused_at FROM meeting_shares WHERE meeting_id = $1',
+        [fixtures[0].id],
+      );
+      expect(paused).toEqual({ status: 'paused', revision: 2, has_paused_at: true });
+    } finally {
+      try {
+        await client.end({ timeout: 5 });
+      } finally {
+        try {
+          await subset?.cleanup();
+        } finally {
+          await temporary.cleanup();
+        }
+      }
+    }
+  });
+});
+
 describe('database migrations (integration)', () => {
   let temporaryDatabase: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
   let client: ReturnType<typeof postgres> | undefined;

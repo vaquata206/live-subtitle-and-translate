@@ -25,6 +25,8 @@ export async function getOrCreateShare(
       pinHash: schema.meetingShares.pinHash,
       pinPlain: schema.meetingShares.pinPlain,
       enabled: schema.meetingShares.enabled,
+      status: schema.meetingShares.status,
+      revision: schema.meetingShares.revision,
       expiresAt: schema.meetingShares.expiresAt,
     })
     .from(schema.meetingShares)
@@ -43,7 +45,7 @@ export async function getOrCreateShare(
     }
     const pin = existing.pinPlain;
     if (!(await verifySharePin(pin, existing.pinHash))) throw new ShareConflict('share_conflict');
-    return { meetingId, slug: existing.slug, pin };
+    return { meetingId, slug: existing.slug, pin, status: existing.status, revision: existing.revision };
   }
 
   if (options.expiresAt && options.expiresAt <= new Date()) throw new ShareConflict('share_conflict');
@@ -60,7 +62,11 @@ export async function getOrCreateShare(
       expiresAt: options.expiresAt ?? null,
       allowDownload: options.allowDownload ?? false,
     })
-    .returning({ slug: schema.meetingShares.slug });
+    .returning({
+      slug: schema.meetingShares.slug,
+      status: schema.meetingShares.status,
+      revision: schema.meetingShares.revision,
+    });
   if (!share) throw new Error('share_creation_failed');
-  return { meetingId, slug: share.slug, pin };
+  return { meetingId, slug: share.slug, pin, status: share.status, revision: share.revision };
 }

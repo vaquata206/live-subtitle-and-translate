@@ -190,7 +190,13 @@ export const ViewerEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('interim'), speaker: z.number().int().nullable(), text: z.string() }),
   z.object({ type: z.literal('speakers'), names: z.record(z.string(), z.string()) }),
   z.object({ type: z.literal('summary'), text: z.string(), lang: langCode }),
-  z.object({ type: z.literal('status'), status: z.enum(['live', 'ended']) }),
+  z.object({ type: z.literal('status'), status: z.enum(['live', 'paused', 'ended']) }),
+  z.object({
+    type: z.literal('share.lifecycle'),
+    action: z.enum(['paused', 'resumed']),
+    revision: z.number().int().positive(),
+    at: z.number().int().positive(),
+  }),
   z.object({ type: z.literal('viewers'), count: z.number().int().nonnegative() }),
 ]);
 

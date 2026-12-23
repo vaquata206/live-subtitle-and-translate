@@ -81,7 +81,34 @@ describe('server and viewer messages', () => {
 
   it('validates viewer events', () => {
     expect(ViewerEvent.safeParse({ type: 'translation', id: 's1', lang: 'vi', text: 'Xin chào' }).success).toBe(true);
-    expect(ViewerEvent.safeParse({ type: 'status', status: 'paused' }).success).toBe(false);
+    expect(ViewerEvent.safeParse({ type: 'status', status: 'paused' }).success).toBe(true);
+    expect(
+      ViewerEvent.safeParse({
+        type: 'share.lifecycle',
+        action: 'paused',
+        revision: 2,
+        at: 1730000000000,
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each(['paused', 'resumed'])('requires a valid revision and time for a %s lifecycle event', (action) => {
+    const event = { type: 'share.lifecycle', action, revision: 2, at: 1730000000000 };
+    expect(ViewerEvent.safeParse(event).success).toBe(true);
+    expect(ViewerEvent.safeParse({ ...event, revision: 0 }).success).toBe(false);
+    expect(ViewerEvent.safeParse({ ...event, revision: undefined }).success).toBe(false);
+    expect(ViewerEvent.safeParse({ ...event, at: 0 }).success).toBe(false);
+    expect(ViewerEvent.safeParse({ ...event, at: undefined }).success).toBe(false);
+    expect(ViewerEvent.safeParse({ ...event, action: 'ended' }).success).toBe(false);
+  });
+
+  it.each([1, 2])('continues accepting publisher hello frames for protocol %i', (protocol) => {
+    expect(isProtocolSupported(protocol)).toBe(true);
+    expect(
+      parsePublisherMessage(
+        JSON.stringify({ type: 'hello', protocol, clientVersion: '0.2.0', token: 'synthetic-token' }),
+      ).ok,
+    ).toBe(true);
   });
 
   it('checks protocol support window', () => {
