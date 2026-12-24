@@ -100,6 +100,20 @@ describe('server and viewer messages', () => {
     ).toBe(true);
   });
 
+  it('accepts speaker names in snapshots without requiring them in older snapshots', () => {
+    const snapshot = {
+      type: 'snapshot',
+      meeting: { id: uuid, title: 'Synthetic', status: 'live', startedAt: '2026-01-01T00:00:00.000Z', endedAt: null },
+      segments: [],
+      translations: [],
+    };
+    expect(ViewerEvent.safeParse(snapshot).success).toBe(true);
+    expect(ViewerEvent.parse({ ...snapshot, speakers: { 0: 'Synthetic' } })).toMatchObject({
+      speakers: { 0: 'Synthetic' },
+    });
+    expect(ViewerEvent.safeParse({ ...snapshot, speakers: { 0: 42 } }).success).toBe(false);
+  });
+
   it.each(['paused', 'resumed'])('requires a valid revision and time for a %s lifecycle event', (action) => {
     const event = { type: 'share.lifecycle', action, revision: 2, at: 1730000000000 };
     expect(ViewerEvent.safeParse(event).success).toBe(true);

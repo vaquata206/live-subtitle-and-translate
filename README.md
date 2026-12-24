@@ -82,6 +82,8 @@ Giao diện dùng minh họa vector cuộc họp tự thiết kế, bảng màu 
 
 Chạy riêng trang web bằng `corepack pnpm --filter @lst/web dev`. Không cần Postgres hoặc Redis cho trang giới thiệu. Dữ liệu mô phỏng không thu âm hay gọi dịch vụ AI; dùng tiện ích thật với dịch vụ AI qua API cần mạng và khóa riêng. Trang marketing không thực hiện chia sẻ cuộc họp; luồng tích hợp extension theo đăng nhập Google và nút chia sẻ tường minh được theo dõi trong [lộ trình V1](docs/v1/tasks.md).
 
+Máy chủ web phát triển dùng Webpack để tránh vòng lặp tải lại HMR của Turbopack. Khởi động lại máy chủ web đang chạy để áp dụng thay đổi; cấu hình này không thay đổi bản build production.
+
 Khi triển khai, đặt `NEXT_PUBLIC_APP_URL` thành URL công khai của trang web trong môi trường **trước khi build** để liên kết ảnh Open Graph dùng đúng tên miền. Môi trường phát triển mặc định dùng `http://localhost:3000`.
 
 Kiểm thử giao diện: chạy `corepack pnpm --filter @lst/web test:e2e:install` một lần, rồi `corepack pnpm --filter @lst/web test:e2e`. Playwright tự chạy web dev nếu chưa có server; CI kiểm thử bản production sau build. Bộ kiểm thử bao gồm điều hướng bàn phím, gói demo, responsive và axe WCAG 2.2 AA ở chế độ sáng/tối. Nếu chính sách Windows chặn Chromium, cần môi trường kiểm thử được cho phép; không vô hiệu hóa chính sách bảo vệ.

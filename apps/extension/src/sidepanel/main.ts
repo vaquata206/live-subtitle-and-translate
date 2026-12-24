@@ -456,7 +456,7 @@ chrome.runtime.onMessage.addListener((msg: BroadcastEvent & { target?: string })
         } else if (msg.connected) {
           shareState = 'active';
           shareSessionId = msg.sessionId;
-          els.shareResult.textContent = 'Đã kết nối chia sẻ.';
+          els.shareResult.textContent = msg.message ?? 'Đã kết nối chia sẻ.';
         } else {
           shareState = 'error';
           els.shareResult.textContent = msg.message ?? 'Kết nối chia sẻ đã đóng.';

@@ -5,7 +5,13 @@ vi.mock('../src/background/store', () => ({
   sessionStore: { update: vi.fn(async () => null) },
 }));
 
-import { closeActivePublisher, connectPublisher, hasPublisher, publishEvent } from '../src/background/publisher';
+import {
+  closeActivePublisher,
+  connectPublisher,
+  hasPublisher,
+  publishEvent,
+  publishSpeakingSpeaker,
+} from '../src/background/publisher';
 
 const meetingId = '00000000-0000-4000-8000-000000000001';
 const session: Session = {
@@ -95,6 +101,22 @@ describe('publisher consent and lifecycle', () => {
     await connectPublisher({ ...session, publishSeq: 99 }, meetingId, 'synthetic', 'wss://example.test');
     await publishEvent(session.id, { type: 'meeting.end', endedAt: Date.now() });
     expect(sent[1]).toMatchObject({ type: 'meeting.end', seq: 8 });
+  });
+
+  it('sends an unsequenced speaker signal without interim content', async () => {
+    await connectPublisher(session, meetingId, 'synthetic', 'wss://example.test');
+    publishSpeakingSpeaker(session.id, 2);
+    expect(sent[1]).toEqual({ type: 'segment.interim', speaker: 2, text: '' });
+    await publishEvent(session.id, { type: 'meeting.end', endedAt: 123 });
+    expect(sent[2]).toMatchObject({ type: 'meeting.end', seq: 1 });
+  });
+
+  it('closes and reports a failed speaker-signal write', async () => {
+    await connectPublisher(session, meetingId, 'synthetic', 'wss://example.test');
+    failWrite = true;
+    expect(() => publishSpeakingSpeaker(session.id, 0)).toThrow('synthetic write failure');
+    expect(hasPublisher(session.id)).toBe(false);
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'PUBLISH_STATE', connected: false }));
   });
 
   it.each(['denial', 'write failure'])(

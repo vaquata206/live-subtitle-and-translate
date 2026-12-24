@@ -76,10 +76,32 @@ export async function buildServer({
 }: ServerOptions) {
   const app = Fastify({ logger, trustProxy: true });
   await app.register(websocket, { options: { maxPayload: maxMessageBytes } });
-  const viewerSubscribers = new Map<string, Set<{ send: (event: string, data: unknown, id?: string) => void }>>();
-  const fanoutViewer = (meetingId: string, event: unknown, id?: string) => {
+  type ViewerSubscriber = {
+    enqueue: (data: unknown, id?: string, publisher?: PublishSession, isCurrent?: () => boolean) => void;
+  };
+  const viewerSubscribers = new Map<string, Set<ViewerSubscriber>>();
+  const withViewerTimeout = async <T>(operation: Promise<T>): Promise<T> => {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        operation,
+        new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(() => reject(new Error('viewer operation timed out')), validationTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
+  };
+  const fanoutViewer = (
+    meetingId: string,
+    event: unknown,
+    id?: string,
+    publisher?: PublishSession,
+    isCurrent?: () => boolean,
+  ) => {
     for (const subscriber of viewerSubscribers.get(meetingId) ?? []) {
-      subscriber.send('message', event, id);
+      subscriber.enqueue(event, id, publisher, isCurrent);
     }
   };
 
@@ -129,6 +151,36 @@ export async function buildServer({
 
     let session: PublishSession | null = null;
     let handshaking = false;
+    let ending = false;
+    let interimRevision = 0;
+    let pendingInterim: { speaker: number | null; revision: number } | undefined;
+    let checkingInterim = false;
+    const processInterim = (current: PublishSession) => {
+      if (checkingInterim) return;
+      checkingInterim = true;
+      void (async () => {
+        while (pendingInterim && !stopped) {
+          const interim = pendingInterim;
+          pendingInterim = undefined;
+          // Interim signals carry no content or durable writes; coalesce them outside the ordered write queue.
+          await withTimeout(deps.validateSession(current));
+          if (stopped) return;
+          if (interim.revision !== interimRevision) continue;
+          fanoutViewer(
+            current.meetingId,
+            { type: 'interim', speaker: interim.speaker, text: '' },
+            undefined,
+            current,
+            () => !stopped && interim.revision === interimRevision,
+          );
+        }
+      })()
+        .catch(failOperation)
+        .finally(() => {
+          checkingInterim = false;
+          if (pendingInterim && !stopped) processInterim(current);
+        });
+    };
     // Serialises event handling so acks stay in order.
     let queue: Promise<void> = Promise.resolve();
     const helloTimer = setTimeout(() => fail('unauthorized', 'hello timeout'), helloTimeoutMs);
@@ -203,24 +255,37 @@ export async function buildServer({
 
       if (!session) return fail('unauthorized', 'send hello first');
       const current = session;
+      if (msg.type === 'segment.interim') {
+        if (ending) return;
+        pendingInterim = { speaker: msg.speaker, revision: ++interimRevision };
+        processInterim(current);
+        return;
+      }
+      if (msg.type === 'segment.final' || msg.type === 'meeting.end') {
+        if (msg.type === 'meeting.end') ending = true;
+        interimRevision++;
+        pendingInterim = undefined;
+      }
       queue = queue
         .then(async () => {
           if (stopped) return;
-          // Even interim and replayed events must pass current authorization.
+          // Replayed events must also pass current authorization.
           await withTimeout(deps.validateSession(current));
           if (stopped) return;
+          const alreadyAcked = msg.seq <= current.ackedSeq;
           await withTimeout(deps.handleEvents(current, [msg], () => stopped));
-          if (!stopped && msg.type !== 'segment.interim') {
+          if (!stopped && !alreadyAcked) {
             let viewerEvent: unknown = null;
             if (msg.type === 'segment.final') viewerEvent = { type: 'segment', segment: msg.segment };
             if (msg.type === 'segment.translation')
               viewerEvent = { type: 'translation', id: msg.id, lang: msg.lang, text: msg.text };
+            if (msg.type === 'speaker.rename') viewerEvent = { type: 'speakers', names: { [msg.speaker]: msg.name } };
             if (msg.type === 'summary.live') viewerEvent = { type: 'summary', text: msg.text, lang: msg.lang };
             if (msg.type === 'meeting.meta') viewerEvent = { type: 'status', status: 'live' };
             if (msg.type === 'meeting.end') viewerEvent = { type: 'status', status: 'ended' };
             if (viewerEvent) fanoutViewer(current.meetingId, viewerEvent, String(msg.seq));
           }
-          if (stopped || msg.type === 'segment.interim') return;
+          if (stopped) return;
           current.ackedSeq = Math.max(current.ackedSeq, msg.seq);
           // Acknowledge only after storage succeeds, allowing retry after a lost response.
           send({ type: 'ack', seq: msg.seq });
@@ -245,16 +310,18 @@ export async function buildServer({
       typeof authorization === 'string' && authorization.toLowerCase().startsWith('bearer ')
         ? authorization.slice(7).trim()
         : undefined;
-    if (
-      !meetingId ||
-      !grant ||
-      !/^[A-Za-z0-9_-]{32,128}$/.test(grant) ||
-      !deps.validateViewerGrant ||
-      !(await deps.validateViewerGrant(grant, meetingId))
-    ) {
+    if (!meetingId || !grant || !/^[A-Za-z0-9_-]{32,128}$/.test(grant) || !deps.validateViewerGrant) {
       return reply.code(403).send({ error: 'invalid_grant' });
     }
+    try {
+      if (!(await withViewerTimeout(deps.validateViewerGrant(grant, meetingId))))
+        return reply.code(403).send({ error: 'invalid_grant' });
+    } catch {
+      req.log.error({ code: 'VIEWER_VALIDATION_FAILED' }, 'viewer authorization failed');
+      return reply.code(503).send({ error: 'viewer_unavailable' });
+    }
 
+    reply.hijack();
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-store',
@@ -263,33 +330,112 @@ export async function buildServer({
       'Access-Control-Allow-Origin': '*',
     });
 
-    const subscriber = {
-      send: (event: string, data: unknown, id?: string) => {
-        if (reply.raw.destroyed) return;
-        if (id) reply.raw.write(`id: ${id}\n`);
-        reply.raw.write(`event: ${event}\n`);
-        reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
-      },
-    };
-    const subscribers = viewerSubscribers.get(meetingId) ?? new Set();
-    subscribers.add(subscriber);
-    viewerSubscribers.set(meetingId, subscribers);
-
     let closed = false;
+    let pending = 0;
+    let queue = Promise.resolve();
+    let replayedThrough = 0;
+    let pendingSignal: { data: unknown; publisher: PublishSession; isCurrent?: () => boolean } | undefined;
+    let checkingSignal = false;
+    let finishSync!: () => void;
+    const synced = new Promise<void>((resolve) => {
+      finishSync = resolve;
+    });
     const timerHolder: { current?: ReturnType<typeof setInterval> } = {};
+    const subscribers = viewerSubscribers.get(meetingId) ?? new Set<ViewerSubscriber>();
     const close = () => {
       if (closed) return;
       closed = true;
       if (timerHolder.current) clearInterval(timerHolder.current);
       subscribers.delete(subscriber);
+      if (subscribers.size === 0) viewerSubscribers.delete(meetingId);
       if (!reply.raw.destroyed) reply.raw.end();
     };
-    req.raw.on('close', close);
+    const send = (event: string, data: unknown, id?: string) => {
+      if (closed || reply.raw.destroyed) return;
+      if (id) reply.raw.write(`id: ${id}\n`);
+      reply.raw.write(`event: ${event}\n`);
+      reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
+      if (reply.raw.writableLength > 256 * 1024) close();
+    };
+    const processSignal = () => {
+      if (checkingSignal) return;
+      checkingSignal = true;
+      void (async () => {
+        await synced;
+        while (pendingSignal && !closed) {
+          const signal = pendingSignal;
+          pendingSignal = undefined;
+          if (signal.isCurrent && !signal.isCurrent()) continue;
+          if (!(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+            close();
+            return;
+          }
+          try {
+            await withViewerTimeout(deps.validateSession(signal.publisher));
+          } catch (error) {
+            if (error instanceof PublishDeniedError || (error instanceof Error && error.name === 'EntitlementError'))
+              continue;
+            throw error;
+          }
+          if (closed || !(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+            close();
+            return;
+          }
+          if (!signal.isCurrent || signal.isCurrent()) send('message', signal.data);
+        }
+      })()
+        .catch(() => {
+          req.log.error({ code: 'VIEWER_FANOUT_FAILED' }, 'viewer event delivery failed');
+          close();
+        })
+        .finally(() => {
+          checkingSignal = false;
+          if (pendingSignal && !closed) processSignal();
+        });
+    };
+    const subscriber: ViewerSubscriber = {
+      enqueue(data, id, publisher, isCurrent) {
+        if (closed) return;
+        if (publisher) {
+          pendingSignal = { data, publisher, isCurrent };
+          processSignal();
+          return;
+        }
+        if (++pending > 64) {
+          close();
+          return;
+        }
+        queue = queue
+          .then(async () => {
+            await synced;
+            if (id && /^\d+$/.test(id) && Number(id) <= replayedThrough) return;
+            if (closed || !(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+              close();
+              return;
+            }
+            send('message', data, id);
+          })
+          .catch(() => {
+            req.log.error({ code: 'VIEWER_FANOUT_FAILED' }, 'viewer event delivery failed');
+            close();
+          })
+          .finally(() => {
+            pending--;
+          });
+      },
+    };
+    subscribers.add(subscriber);
+    viewerSubscribers.set(meetingId, subscribers);
+    reply.raw.on('close', close);
 
     try {
       if (deps.getViewerSnapshot) {
-        const snapshot = await deps.getViewerSnapshot(meetingId);
-        subscriber.send(
+        const snapshot = await withViewerTimeout(deps.getViewerSnapshot(meetingId));
+        if (closed || !(await withViewerTimeout(deps.validateViewerGrant(grant, meetingId)))) {
+          close();
+          return reply;
+        }
+        send(
           'snapshot',
           snapshot && typeof snapshot === 'object'
             ? { type: 'snapshot', ...(snapshot as Record<string, unknown>) }
@@ -298,30 +444,43 @@ export async function buildServer({
       }
       const lastEventId = req.headers['last-event-id'];
       const afterSeq = typeof lastEventId === 'string' && /^\d+$/.test(lastEventId) ? Number(lastEventId) : 0;
+      replayedThrough = afterSeq;
       if (deps.getViewerReplay) {
-        const replay = await deps.getViewerReplay(meetingId, afterSeq);
-        for (const item of replay) subscriber.send('message', item.event, String(item.seq));
+        const replay = await withViewerTimeout(deps.getViewerReplay(meetingId, afterSeq));
+        if (closed || !(await withViewerTimeout(deps.validateViewerGrant(grant, meetingId)))) {
+          close();
+          return reply;
+        }
+        for (const item of replay) {
+          send('message', item.event, String(item.seq));
+          replayedThrough = Math.max(replayedThrough, item.seq);
+        }
       }
     } catch {
-      reply.raw.write('event: error\ndata: {"error":"viewer_sync_failed"}\n\n');
+      req.log.error({ code: 'VIEWER_SYNC_FAILED' }, 'viewer synchronization failed');
+      if (!closed) reply.raw.write('event: error\ndata: {"error":"viewer_sync_failed"}\n\n');
       close();
       return reply;
+    } finally {
+      finishSync();
     }
 
+    if (closed) return reply;
     let revision = 0;
+    let checking = false;
     timerHolder.current = setInterval(() => {
       void (async () => {
-        if (closed) return;
+        if (closed || checking) return;
+        checking = true;
         try {
-          if (!(await deps.validateViewerGrant?.(grant, meetingId))) {
-            subscriber.send('status', { type: 'status', status: 'ended' });
+          if (!(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
             close();
             return;
           }
           if (deps.getViewerLifecycle) {
-            const lifecycle = await deps.getViewerLifecycle(meetingId, revision);
+            const lifecycle = await withViewerTimeout(deps.getViewerLifecycle(meetingId, revision));
             for (const item of lifecycle) {
-              subscriber.send(
+              send(
                 'share.lifecycle',
                 { type: 'share.lifecycle', action: item.action, revision: item.revision, at: item.at },
                 `lifecycle:${item.revision}`,
@@ -330,8 +489,11 @@ export async function buildServer({
             }
           }
         } catch {
-          subscriber.send('error', { error: 'viewer_sync_failed' });
+          req.log.error({ code: 'VIEWER_SYNC_FAILED' }, 'viewer synchronization failed');
+          send('error', { error: 'viewer_sync_failed' });
           close();
+        } finally {
+          checking = false;
         }
       })();
     }, validationIntervalMs);

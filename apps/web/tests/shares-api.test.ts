@@ -24,6 +24,7 @@ vi.mock('@lst/db', () => {
       'segments',
       'segmentTranslations',
       'summaries',
+      'speakers',
       'viewerGrants',
     ].map((name) => [name, table()]),
   );
@@ -195,8 +196,17 @@ describe('meeting shares API', () => {
       });
     const context = { params: Promise.resolve({ slug: 'abcdefghijklmnop' }) };
 
-    mocks.rows = [[share(hashOne, new Date())], [{ attempts: 0 }], [{ id: 'synthetic', text: 'synthetic' }], [], []];
-    expect((await getPublicContent(request('123456'), context)).status).toBe(200);
+    mocks.rows = [
+      [share(hashOne, new Date())],
+      [{ attempts: 0 }],
+      [{ id: 'synthetic', text: 'synthetic' }],
+      [],
+      [],
+      [{ index: 0, name: 'Synthetic speaker' }],
+    ];
+    const allowed = await getPublicContent(request('123456'), context);
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject({ shareStatus: 'active', speakers: { 0: 'Synthetic speaker' } });
     mocks.rows = [[share(hashTwo, new Date())], [{ attempts: 0 }]];
     expect((await getPublicContent(request('123456'), context)).status).toBe(403);
   });

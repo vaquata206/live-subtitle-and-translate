@@ -12,6 +12,7 @@ export const LIMITS = {
   segmentTextMax: 2000,
   titleMax: 300,
   langCode: 16,
+  speakerNameMax: 80,
   maxBatch: 100,
 } as const;
 
@@ -81,7 +82,7 @@ export const SpeakerRenameEvent = z.object({
   type: z.literal('speaker.rename'),
   ...sequenced,
   speaker: z.number().int().min(0).max(99),
-  name: z.string().max(80),
+  name: z.string().max(LIMITS.speakerNameMax),
 });
 
 export const SummaryLiveEvent = z.object({
@@ -195,6 +196,7 @@ export const ViewerEvent = z.discriminatedUnion('type', [
       endedAt: z.string().nullable(),
     }),
     shareStatus: z.enum(['active', 'paused']).optional(),
+    speakers: z.record(z.string(), z.string()).optional(),
     segments: z.array(
       z.object({
         id: segmentId,

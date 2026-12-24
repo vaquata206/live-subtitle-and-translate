@@ -74,6 +74,37 @@ const final = (seq: number) => ({
   segment: { id: `s${seq}`, speaker: 0, text: `line ${seq}`, start: seq, end: seq + 1 },
 });
 
+async function openViewer(publisherUrl: string) {
+  const controller = new AbortController();
+  const url = publisherUrl.replace('ws:', 'http:').replace('/v1/publish', `/v1/viewer/${MEETING}/stream`);
+  const response = await fetch(url, {
+    headers: { authorization: `Bearer ${'a'.repeat(43)}` },
+    signal: controller.signal,
+  });
+  expect(response.status).toBe(200);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  return {
+    abort: () => controller.abort(),
+    next: async (): Promise<Record<string, unknown> | null> => {
+      for (;;) {
+        const index = buffer.indexOf('\n\n');
+        if (index >= 0) {
+          const block = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          const data = block.split('\n').find((line) => line.startsWith('data:'));
+          if (data) return JSON.parse(data.slice(5)) as Record<string, unknown>;
+          continue;
+        }
+        const chunk = await reader.read();
+        if (chunk.done) return null;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+    },
+  };
+}
+
 describe('realtime publish endpoint', () => {
   it('answers health checks', async () => {
     const app = await buildServer({ deps: denyAllDeps, logger: false });
@@ -92,6 +123,225 @@ describe('realtime publish endpoint', () => {
     expect(res.statusCode).toBe(403);
     expect(res.json()).toEqual({ error: 'invalid_grant' });
     await app.close();
+  });
+
+  it('delivers names and ephemeral speaker identity, then stops on grant revocation', async () => {
+    const { deps } = fakeDeps();
+    let authorized = true;
+    deps.validateViewerGrant = async () => authorized;
+    deps.getViewerSnapshot = async () => ({
+      meeting: { id: MEETING, title: 'Synthetic', status: 'live', startedAt: new Date().toISOString(), endedAt: null },
+      segments: [],
+      translations: [],
+      speakers: { 0: 'Original' },
+    });
+    const url = await start(deps);
+    const viewer = await openViewer(url);
+    const publisher = connect(url);
+    try {
+      expect(await viewer.next()).toMatchObject({ type: 'snapshot', speakers: { 0: 'Original' } });
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      publisher.send({ type: 'speaker.rename', seq: 3, speaker: 0, name: 'Updated' });
+      await publisher.next((message) => message.type === 'ack');
+      expect(await viewer.next()).toEqual({ type: 'speakers', names: { 0: 'Updated' } });
+      publisher.send({ type: 'segment.interim', speaker: 0, text: 'synthetic local text' });
+      expect(await viewer.next()).toEqual({ type: 'interim', speaker: 0, text: '' });
+      authorized = false;
+      publisher.send({ type: 'segment.interim', speaker: 0, text: 'synthetic local text' });
+      expect(await viewer.next()).toBeNull();
+    } finally {
+      viewer.abort();
+      publisher.ws.close();
+    }
+  });
+
+  it('drops a queued speaker signal if its publisher is paused before delivery', async () => {
+    const { deps } = fakeDeps();
+    let validations = 0;
+    let confirmPause!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      confirmPause = resolve;
+    });
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.validateSession = async () => {
+      validations++;
+      if (validations === 2) {
+        confirmPause();
+        throw new PublishDeniedError();
+      }
+    };
+    const url = await start(deps);
+    const viewer = await openViewer(url);
+    const publisher = connect(url);
+    try {
+      await viewer.next();
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      publisher.send({ type: 'segment.interim', speaker: 0, text: '' });
+      await paused;
+      publisher.send({ type: 'speaker.rename', seq: 3, speaker: 0, name: 'Updated' });
+      await publisher.next((message) => message.type === 'ack');
+      expect(await viewer.next()).toEqual({ type: 'speakers', names: { 0: 'Updated' } });
+    } finally {
+      viewer.abort();
+      publisher.ws.close();
+    }
+  });
+
+  it('orders snapshot and replay before queued names without delivering the same rename twice', async () => {
+    const { deps } = fakeDeps();
+    let releaseSnapshot!: () => void;
+    let snapshotStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      snapshotStarted = resolve;
+    });
+    const waitForSnapshot = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve;
+    });
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerSnapshot = async () => {
+      snapshotStarted();
+      await waitForSnapshot;
+      return { meeting: { id: MEETING }, speakers: { 0: 'Original' }, segments: [], translations: [] };
+    };
+    deps.getViewerReplay = async () => [{ seq: 3, event: { type: 'speakers', names: { 0: 'First' } } }];
+    const url = await start(deps);
+    const pendingViewer = openViewer(url);
+    const publisher = connect(url);
+    let viewer: Awaited<ReturnType<typeof openViewer>> | undefined;
+    try {
+      await started;
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      publisher.send({ type: 'speaker.rename', seq: 3, speaker: 0, name: 'First' });
+      await publisher.next((message) => message.type === 'ack');
+      releaseSnapshot();
+      viewer = await pendingViewer;
+      expect(await viewer.next()).toMatchObject({ type: 'snapshot', speakers: { 0: 'Original' } });
+      expect(await viewer.next()).toEqual({ type: 'speakers', names: { 0: 'First' } });
+      publisher.send({ type: 'speaker.rename', seq: 4, speaker: 0, name: 'Second' });
+      await publisher.next((message) => message.type === 'ack');
+      expect(await viewer.next()).toEqual({ type: 'speakers', names: { 0: 'Second' } });
+    } finally {
+      releaseSnapshot();
+      viewer?.abort();
+      publisher.ws.close();
+    }
+  });
+
+  it('closes a viewer when event authorization times out', async () => {
+    const { deps } = fakeDeps();
+    let block = false;
+    deps.validateViewerGrant = async () => (block ? new Promise<boolean>(() => {}) : true);
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    const url = await start(deps, 5_000, false, 100);
+    const viewer = await openViewer(url);
+    const publisher = connect(url);
+    try {
+      await viewer.next();
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      block = true;
+      publisher.send({ type: 'segment.interim', speaker: 0, text: '' });
+      expect(await viewer.next()).toBeNull();
+    } finally {
+      viewer.abort();
+      publisher.ws.close();
+    }
+  });
+
+  it('does not delay a final caption behind a slow transient speaker validation', async () => {
+    const { deps } = fakeDeps();
+    let release!: () => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const validating = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let checks = 0;
+    deps.validateSession = async () => {
+      if (++checks === 1) {
+        started();
+        await waiting;
+      }
+    };
+    const publisher = connect(await start(deps));
+    try {
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      publisher.send({ type: 'segment.interim', speaker: 0, text: '' });
+      await validating;
+      for (let index = 0; index < 20; index++)
+        publisher.send({ type: 'segment.interim', speaker: 0, text: 'synthetic local text' });
+      publisher.send(final(3));
+      const ack = await Promise.race([
+        publisher.next((message) => message.type === 'ack'),
+        new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('final was blocked')), 500)),
+      ]);
+      expect(ack).toEqual({ type: 'ack', seq: 3 });
+      expect(checks).toBe(2);
+    } finally {
+      release();
+      publisher.ws.close();
+    }
+  });
+
+  it('does not delay viewer captions behind a slow transient speaker authorization', async () => {
+    const { deps } = fakeDeps();
+    let release!: () => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const validating = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let checks = 0;
+    deps.validateViewerGrant = async () => {
+      if (++checks === 3) {
+        started();
+        await waiting;
+      }
+      return true;
+    };
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    const url = await start(deps);
+    const viewer = await openViewer(url);
+    const publisher = connect(url);
+    try {
+      await viewer.next();
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      publisher.send({ type: 'segment.interim', speaker: 0, text: '' });
+      await validating;
+      publisher.send(final(3));
+      await publisher.next((message) => message.type === 'ack');
+      const event = await Promise.race([
+        viewer.next(),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error('viewer caption was blocked')), 500),
+        ),
+      ]);
+      expect(event).toMatchObject({ type: 'segment', segment: { id: 's3' } });
+      release();
+      publisher.send({ type: 'speaker.rename', seq: 4, speaker: 0, name: 'Updated' });
+      await publisher.next((message) => message.type === 'ack');
+      expect(await viewer.next()).toEqual({ type: 'speakers', names: { 0: 'Updated' } });
+    } finally {
+      release();
+      viewer.abort();
+      publisher.ws.close();
+    }
   });
 
   it('handshakes, acks in order and skips already-acked events', async () => {
@@ -428,6 +678,8 @@ describe('realtime publish endpoint', () => {
 
   it('acknowledges meeting end after storage, closes, and discards subsequent queued events', async () => {
     const { deps, stored } = fakeDeps();
+    const validate = vi.fn(async () => {});
+    deps.validateSession = validate;
     let commit: (() => void) | undefined;
     deps.handleEvents = async (_session, events) => {
       await new Promise<void>((resolve) => {
@@ -441,7 +693,9 @@ describe('realtime publish endpoint', () => {
     await c.next();
     c.send({ type: 'meeting.end', seq: 3, endedAt: Date.now() });
     c.send(final(4));
+    c.send({ type: 'segment.interim', speaker: 0, text: '' });
     await vi.waitFor(() => expect(commit).toBeDefined());
+    expect(validate).toHaveBeenCalledTimes(1);
     expect(stored).toEqual([]);
     commit?.();
     expect(await c.next()).toEqual({ type: 'ack', seq: 3 });

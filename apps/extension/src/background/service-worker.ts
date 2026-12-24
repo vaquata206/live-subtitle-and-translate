@@ -16,9 +16,17 @@ import {
 } from '@lst/protocol/auth';
 import { newId } from '@lst/core/id';
 import { applyFinalSegment, applyTranslation, createSession, renameSpeaker } from '@lst/core/transcript/session';
-import type { CaptureState, CaptureStatus } from '@lst/core/types';
+import type { CaptureState, CaptureStatus, Session } from '@lst/core/types';
+import { LIMITS } from '@lst/protocol';
 import { sessionStore } from './store';
-import { closeActivePublisher, closePublisher, connectPublisher, hasPublisher, publishEvent } from './publisher';
+import {
+  closeActivePublisher,
+  closePublisher,
+  connectPublisher,
+  hasPublisher,
+  publishEvent,
+  publishSpeakingSpeaker,
+} from './publisher';
 
 const STATE_KEY = 'captureState';
 const OFFSCREEN_PATH = 'offscreen/index.html';
@@ -28,6 +36,8 @@ const sharedSegments = new Set<string>();
 let publishFromSeconds = Infinity;
 // Invalidate asynchronous local writes started before a share boundary changes.
 let publishGeneration = 0;
+let speakerNamesGeneration = -1;
+const publishedSpeakerNames = new Map<number, string | null>();
 type SavedShare = {
   pin: string;
   slug?: string;
@@ -83,6 +93,27 @@ async function publishWithReconnect(
     }
   }
   if (session.endedAt && hasPublisher(session.id)) await closePublisher(session.id);
+}
+
+function publishSpeakerName(session: Session, speaker: number | null, generation: number) {
+  if (speaker === null || generation !== publishGeneration) return;
+  if (speakerNamesGeneration !== generation) {
+    publishedSpeakerNames.clear();
+    speakerNamesGeneration = generation;
+  }
+  const original = session.speakerNames[speaker] ?? '';
+  const name = original.slice(0, LIMITS.speakerNameMax).replace(/[\uD800-\uDBFF]$/, '');
+  if (publishedSpeakerNames.get(speaker) === name) return;
+  publishedSpeakerNames.set(speaker, name);
+  if (name !== original) {
+    broadcast({
+      type: 'PUBLISH_STATE',
+      sessionId: session.id,
+      connected: true,
+      message: 'Tên người nói quá dài nên được rút gọn khi chia sẻ.',
+    });
+  }
+  void publishWithReconnect(session, { type: 'speaker.rename', speaker, name });
 }
 
 // ---------- Offscreen document ----------
@@ -710,9 +741,9 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
       const session = await sessionStore.update(msg.sessionId, (s) => renameSpeaker(s, msg.speaker, msg.name));
       if (session) {
         broadcast({ type: 'SESSION_UPDATED', session });
-        const name = session.speakerNames[msg.speaker];
-        if (name && eligible && generation === publishGeneration)
-          void publishWithReconnect(session, { type: 'speaker.rename', speaker: msg.speaker, name });
+        if (eligible && generation === publishGeneration) {
+          publishSpeakerName(session, msg.speaker, generation);
+        }
       }
       return { session };
     }
@@ -741,6 +772,42 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
       }
       return;
     }
+    case 'SEGMENT_INTERIM': {
+      const generation = publishGeneration;
+      if (
+        sharing ||
+        controlling ||
+        stopping ||
+        signingOut ||
+        !hasPublisher(ev.sessionId) ||
+        ev.segment.start < publishFromSeconds
+      )
+        return;
+      // Only the speaker index crosses the wire; interim transcript text stays local.
+      publishSpeakingSpeaker(ev.sessionId, ev.segment.text ? ev.segment.speaker : null);
+      if (ev.segment.speaker !== null) {
+        if (speakerNamesGeneration !== generation) {
+          publishedSpeakerNames.clear();
+          speakerNamesGeneration = generation;
+        }
+        if (!publishedSpeakerNames.has(ev.segment.speaker)) {
+          publishedSpeakerNames.set(ev.segment.speaker, null);
+          const session = await sessionStore.get(ev.sessionId);
+          if (
+            session &&
+            generation === publishGeneration &&
+            publishedSpeakerNames.get(ev.segment.speaker) === null &&
+            !sharing &&
+            !controlling &&
+            !stopping &&
+            !signingOut &&
+            hasPublisher(ev.sessionId)
+          )
+            publishSpeakerName(session, ev.segment.speaker, generation);
+        }
+      }
+      return;
+    }
     case 'SEGMENT_FINAL': {
       const generation = publishGeneration;
       const eligible =
@@ -764,6 +831,7 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
             hasPublisher(session.id)
           ) {
             sharedSegments.add(ev.segment.id);
+            publishSpeakerName(session, ev.segment.speaker, generation);
             void publishWithReconnect(session, {
               type: 'segment.final',
               segment: {

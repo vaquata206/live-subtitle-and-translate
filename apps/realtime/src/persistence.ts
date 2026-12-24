@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, createDb, eq, gt, isNull, schema, sql } from '@lst/db';
+import { and, asc, createDb, eq, gt, isNull, schema, sql } from '@lst/db';
 import { FEATURES, requireFeature, resolveEntitlements, UNLIMITED } from '@lst/entitlements';
 import type { HelloMessage, PublisherEvent } from '@lst/protocol';
 import { PublishDeniedError, type Principal, type PublishSession, type RealtimeDeps } from './server';
@@ -346,11 +346,13 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
               ? { type: 'segment', segment: event.segment }
               : event.type === 'segment.translation'
                 ? { type: 'translation', id: event.id, lang: event.lang, text: event.text }
-                : event.type === 'summary.live'
-                  ? { type: 'summary', text: event.text, lang: event.lang }
-                  : event.type === 'meeting.end'
-                    ? { type: 'status', status: 'ended' }
-                    : null;
+                : event.type === 'speaker.rename'
+                  ? { type: 'speakers', names: { [event.speaker]: event.name } }
+                  : event.type === 'summary.live'
+                    ? { type: 'summary', text: event.text, lang: event.lang }
+                    : event.type === 'meeting.end'
+                      ? { type: 'status', status: 'ended' }
+                      : null;
           if (replayPayload) {
             await tx.insert(viewerEvents).values({
               meetingId: session.meetingId,
@@ -436,7 +438,7 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
         .from(meetingShares)
         .where(eq(meetingShares.meetingId, meetingId))
         .limit(1);
-      const [segmentRows, translationRows] = await Promise.all([
+      const [segmentRows, translationRows, speakerRows] = await Promise.all([
         db
           .select({
             id: segments.id,
@@ -446,7 +448,8 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
             text: segments.text,
           })
           .from(segments)
-          .where(eq(segments.meetingId, meetingId)),
+          .where(eq(segments.meetingId, meetingId))
+          .orderBy(asc(segments.seq)),
         db
           .select({
             segmentId: segmentTranslations.segmentId,
@@ -455,6 +458,10 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           })
           .from(segmentTranslations)
           .where(eq(segmentTranslations.meetingId, meetingId)),
+        db
+          .select({ index: speakers.idx, name: speakers.displayName })
+          .from(speakers)
+          .where(eq(speakers.meetingId, meetingId)),
       ]);
       return {
         meeting: {
@@ -465,6 +472,7 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           endedAt: meeting.endedAt?.toISOString() ?? null,
         },
         shareStatus: share?.status ?? 'active',
+        speakers: Object.fromEntries(speakerRows.map((speaker) => [speaker.index, speaker.name])),
         segments: segmentRows,
         translations: translationRows,
       };
@@ -477,7 +485,8 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
         .from(viewerEvents)
         .where(
           and(eq(viewerEvents.meetingId, meetingId), gt(viewerEvents.seq, afterSeq), gt(viewerEvents.expiresAt, now)),
-        );
+        )
+        .orderBy(asc(viewerEvents.seq));
       return rows.map((row) => ({ seq: row.seq, event: row.payload }));
     },
 
@@ -489,7 +498,8 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           at: shareLifecycleEvents.at,
         })
         .from(shareLifecycleEvents)
-        .where(and(eq(shareLifecycleEvents.meetingId, meetingId), gt(shareLifecycleEvents.revision, afterRevision)));
+        .where(and(eq(shareLifecycleEvents.meetingId, meetingId), gt(shareLifecycleEvents.revision, afterRevision)))
+        .orderBy(asc(shareLifecycleEvents.revision));
       return rows.map((row) => ({
         revision: row.revision,
         action: row.action,

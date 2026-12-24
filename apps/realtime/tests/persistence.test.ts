@@ -22,7 +22,15 @@ function database() {
     tokenExpiresAt: new Date(Date.now() + 60_000),
     tokenRevoked: false,
     tokenOwner: 'owner',
-    meeting: { id: meetingId, ownerId: 'owner', status: 'live', lastSeq: 0 },
+    meeting: {
+      id: meetingId,
+      ownerId: 'owner',
+      status: 'live',
+      lastSeq: 0,
+      title: 'Synthetic',
+      startedAt: new Date('2026-01-01T00:00:00.000Z'),
+      endedAt: null,
+    },
     share: { enabled: true, expiresAt: null as Date | null, status: 'active' as 'active' | 'paused', revision: 1 },
     user: { role: 'user', roleId: 'role-id' } as { role: 'user' | 'admin'; roleId: string | null },
     role: { key: 'user' } as { key: string } | null,
@@ -33,6 +41,8 @@ function database() {
     ],
     overrides: [] as Array<{ feature: string; value: boolean; expiresAt: Date | null }>,
     identities: new Map<number, string>(),
+    speakerRows: [] as Array<{ index: number; name: string }>,
+    viewerPayloads: [] as unknown[],
     failTable: undefined as unknown,
   };
   const conditions: Array<{ table: unknown; expression: unknown }> = [];
@@ -57,6 +67,8 @@ function database() {
         if (table === schema.userFeatureOverrides) return state.overrides;
         if (table === schema.publisherEventIdentities)
           return Array.from(state.identities.values(), (digest) => ({ digest }));
+        if (table === schema.segments || table === schema.segmentTranslations) return [];
+        if (table === schema.speakers) return state.speakerRows;
         throw new Error('unexpected table');
       };
       const query = {
@@ -73,6 +85,7 @@ function database() {
           return query;
         },
         for: () => query,
+        orderBy: () => query,
         limit: async () => rows(),
         then: (resolve: (value: unknown[]) => unknown, reject: (error: unknown) => unknown) =>
           Promise.resolve().then(rows).then(resolve, reject),
@@ -83,9 +96,10 @@ function database() {
       if (!inTransaction) throw new Error('write outside transaction');
       writes.push('insert');
       return {
-        values: (value: { seq?: number; digest?: string }) => {
+        values: (value: { seq?: number; digest?: string; payload?: unknown }) => {
           if (table === schema.publisherEventIdentities && value.seq !== undefined && value.digest !== undefined)
             state.identities.set(value.seq, value.digest);
+          if (table === schema.viewerEvents) state.viewerPayloads.push(value.payload);
           return { onConflictDoNothing: async () => undefined, onConflictDoUpdate: async () => undefined };
         },
       };
@@ -126,6 +140,16 @@ function render(expression: unknown) {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('database publishing authorization', () => {
+  it('includes scoped speaker names in snapshots and records name changes for replay', async () => {
+    const { db, state } = database();
+    state.speakerRows = [{ index: 0, name: 'Synthetic speaker' }];
+    const deps = createRealtimeDeps(db);
+    expect(await deps.getViewerSnapshot!(meetingId)).toMatchObject({ speakers: { 0: 'Synthetic speaker' } });
+    const session = await deps.openSession(principal, hello);
+    await deps.handleEvents(session, [{ type: 'speaker.rename', seq: 1, speaker: 0, name: '' }]);
+    expect(state.viewerPayloads).toEqual([{ type: 'speakers', names: { 0: '' } }]);
+  });
+
   it('authenticates and rechecks the same active refresh-token session, device and user', async () => {
     const { db, state, conditions, joins } = database();
     const deps = createRealtimeDeps(db);

@@ -91,7 +91,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     endedAt: share.endedAt,
     sourceLanguage: share.sourceLanguage,
   };
-  const [segments, translations, [summary]] = await Promise.all([
+  const [segments, translations, [summary], speakers] = await Promise.all([
     db
       .select({
         id: schema.segments.id,
@@ -122,6 +122,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .from(schema.summaries)
       .where(eq(schema.summaries.meetingId, share.meetingId))
       .limit(1),
+    db
+      .select({ index: schema.speakers.idx, name: schema.speakers.displayName })
+      .from(schema.speakers)
+      .where(eq(schema.speakers.meetingId, share.meetingId)),
   ]);
   return NextResponse.json(
     {
@@ -129,6 +133,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       segments,
       translations,
       summary: summary ?? null,
+      shareStatus: share.shareStatus,
+      speakers: Object.fromEntries(speakers.map((speaker) => [speaker.index, speaker.name])),
       grantToken,
       grantExpiresAt: grantExpiresAt.toISOString(),
     },

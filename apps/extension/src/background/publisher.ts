@@ -171,6 +171,25 @@ export function publishEvent(sessionId: string, event: UnsequencedEvent): Promis
   return sendSequenced(event as UnsequencedEvent, sessionId);
 }
 
+/** Sends an ephemeral speaker signal without buffering or assigning a durable sequence. */
+export function publishSpeakingSpeaker(sessionId: string, speaker: number | null): void {
+  const connection = active;
+  if (!connection || connection.localId !== sessionId || connection.socket.readyState !== WebSocket.OPEN) return;
+  try {
+    connection.socket.send(JSON.stringify({ type: 'segment.interim', speaker, text: '' }));
+  } catch (error) {
+    active = null;
+    broadcast({
+      type: 'PUBLISH_STATE',
+      sessionId,
+      connected: false,
+      message: 'Chia sẻ bị gián đoạn. Hãy bấm chia sẻ lại; phiên cục bộ vẫn tiếp tục.',
+    });
+    connection.socket.close();
+    throw error;
+  }
+}
+
 export function hasPublisher(sessionId: string): boolean {
   return active?.localId === sessionId && active.socket.readyState === WebSocket.OPEN;
 }

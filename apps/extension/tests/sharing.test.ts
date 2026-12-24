@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   loadAuth: vi.fn(),
   connect: vi.fn(),
   publish: vi.fn(),
+  speaking: vi.fn(),
   close: vi.fn(),
   hasPublisher: vi.fn(),
   update: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('../src/lib/extension-auth', async (importOriginal) => ({
 vi.mock('../src/background/publisher', () => ({
   connectPublisher: mocks.connect,
   publishEvent: mocks.publish,
+  publishSpeakingSpeaker: mocks.speaking,
   hasPublisher: mocks.hasPublisher,
   closePublisher: mocks.close,
   closeActivePublisher: mocks.close,
@@ -144,6 +146,66 @@ describe('explicit sharing service worker flow', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.connect).not.toHaveBeenCalled();
     expect(mocks.publish).not.toHaveBeenCalled();
+  });
+
+  it('only forwards speaker signals and names after consent and each resume boundary', async () => {
+    session.speakerNames = { 0: 'Synthetic speaker' };
+    const interim = (start: number) =>
+      event({
+        type: 'SEGMENT_INTERIM',
+        sessionId: session.id,
+        segment: { id: 'interim', speaker: 0, text: 'synthetic local interim', start, end: start + 1, isFinal: false },
+      });
+
+    await interim(1000);
+    expect(mocks.speaking).not.toHaveBeenCalled();
+    await request({ type: 'SHARE_MEETING', sessionId: session.id });
+    await interim(0);
+    expect(mocks.speaking).not.toHaveBeenCalled();
+    await interim(1000);
+    await interim(1001);
+    expect(mocks.speaking).toHaveBeenCalledWith(session.id, 0);
+    expect(mocks.publish.mock.calls.filter((call) => call[1].type === 'speaker.rename')).toEqual([
+      [session.id, { type: 'speaker.rename', speaker: 0, name: 'Synthetic speaker' }],
+    ]);
+
+    storage[`share:${session.id}`] = { ...(storage[`share:${session.id}`] as object), revision: 1 };
+    fetchMock.mockResolvedValueOnce(Response.json({ status: 'paused', revision: 2 }));
+    await request({ type: 'PAUSE_SHARE', sessionId: session.id });
+    mocks.speaking.mockClear();
+    await interim(1000);
+    expect(mocks.speaking).not.toHaveBeenCalled();
+    await request({ type: 'RENAME_SPEAKER', sessionId: session.id, speaker: 0, name: '' });
+
+    fetchMock.mockResolvedValueOnce(Response.json({ status: 'active', revision: 3 }));
+    await request({ type: 'RESUME_SHARE', sessionId: session.id });
+    await interim(0);
+    expect(mocks.speaking).not.toHaveBeenCalled();
+    await interim(1000);
+    expect(mocks.speaking).toHaveBeenCalledOnce();
+    expect(mocks.publish).toHaveBeenCalledWith(session.id, { type: 'speaker.rename', speaker: 0, name: '' });
+  });
+
+  it('reports and safely shortens a speaker name that exceeds the wire limit', async () => {
+    session.speakerNames = { 0: 'x'.repeat(79) + '😀' };
+    await request({ type: 'SHARE_MEETING', sessionId: session.id });
+    await event({
+      type: 'SEGMENT_INTERIM',
+      sessionId: session.id,
+      segment: { id: 'interim', speaker: 0, text: 'synthetic', start: 1000, end: 1001, isFinal: false },
+    });
+    expect(mocks.publish).toHaveBeenCalledWith(session.id, {
+      type: 'speaker.rename',
+      speaker: 0,
+      name: 'x'.repeat(79),
+    });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'PUBLISH_STATE',
+        connected: true,
+        message: expect.stringContaining('rút gọn'),
+      }),
+    );
   });
 
   it('restores an active or paused share state for a reopened side panel', async () => {

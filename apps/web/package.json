@@ -5,7 +5,7 @@
   "description": "Web platform: landing page, user dashboard, viewer, system admin and REST API (Next.js)",
   "type": "module",
   "scripts": {
-    "dev": "node --import ../../scripts/load-local-env.mjs ./node_modules/next/dist/bin/next dev --port 3000",
+    "dev": "node --import ../../scripts/load-local-env.mjs ./node_modules/next/dist/bin/next dev --webpack --port 3000",
     "build": "node --import ../../scripts/load-local-env.mjs ./node_modules/next/dist/bin/next build",
     "start": "next start --port 3000",
     "typecheck": "tsc --noEmit && corepack pnpm test:e2e:typecheck",
