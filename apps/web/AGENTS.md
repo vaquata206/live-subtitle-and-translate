@@ -2,6 +2,7 @@
 
 Next.js 16 App Router: landing, user dashboard `/app`, viewer `/m/[slug]`, system admin `/admin`, REST `/api/v1`.
 
+- Architecture and naming: follow [web architecture](../../docs/web-architecture.md) for new code and affected code; migrate existing code incrementally without unrelated moves.
 - Server vs client: keep data access, `@lst/db` and secrets in server code only (route handlers, server actions, server components). Never import `@lst/db` or server-only modules from a `"use client"` file.
 - Every route handler, server action or page that exposes a plan feature calls `requireFeature` / `requireQuota` with the acting user's resolved entitlements and has a denied-path test. UI only displays entitlements (lock icon + "Nâng cấp").
 - Validate all inputs (REST bodies, query strings, params, server action arguments) with zod schemas from `@lst/protocol`.

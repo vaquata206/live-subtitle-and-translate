@@ -307,6 +307,8 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 **Mục tiêu:** bảo đảm link + PIN chỉ cho người xem không đăng nhập truy cập cuộc họp đang live; phát nội dung mới qua SSE; kết thúc phiên thì thu hồi quyền xem công khai. Chủ cuộc họp vẫn xem lịch sử riêng trong `/app/meetings` theo retention.
 
+**Cấu trúc viewer:** `_components/shared-meeting.tsx` điều phối truy cập; `_components/viewer-access.tsx` hiển thị trạng thái/PIN; `_hooks/use-viewer-stream.ts` sở hữu dữ liệu và kết nối của phiên đã mở. Timeline, thông tin cuộc họp và các hàm sắp xếp/tên speaker được tách riêng để tái sử dụng. Các kiểm tra PIN và entitlement vẫn thuộc API server. Quy ước đặt tên và tổ chức web nằm trong [web-architecture.md](../web-architecture.md).
+
 **Chấp nhận được khi:**
 
 - Viewer vẫn không yêu cầu đăng nhập, nhưng luôn yêu cầu PIN 6–12 chữ số hợp lệ của đúng cuộc họp để xem nội dung.

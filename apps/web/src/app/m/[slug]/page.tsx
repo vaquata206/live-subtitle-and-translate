@@ -1,6 +1,6 @@
 import { notFound } from 'next/navigation';
 import { MeetingShareSlugParamsSchema } from '@lst/protocol/auth';
-import { SharedMeeting } from './shared-meeting';
+import { SharedMeeting } from './_components/shared-meeting';
 
 export const metadata = { robots: { index: false, follow: false } };
 

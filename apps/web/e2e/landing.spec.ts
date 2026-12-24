@@ -76,6 +76,28 @@ test('viewer detects a meeting ending while submitting the PIN', async ({ page }
   await expect(page.getByLabel('Mã truy cập riêng')).toHaveCount(0);
 });
 
+test('viewer keeps the PIN and shows the verification result after a pending request', async ({ page }) => {
+  let releaseContent = () => {};
+  const pending = new Promise<void>((resolve) => {
+    releaseContent = resolve;
+  });
+  await page.route('**/api/public/meetings/abcdefghijklmnop/content', async (route) => {
+    await pending;
+    await route.fulfill({ status: 403 });
+  });
+  try {
+    await page.goto('/m/abcdefghijklmnop');
+    await page.getByLabel('Mã truy cập riêng').fill('123456');
+    await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+    await expect(page.getByRole('button', { name: 'Đang kiểm tra…' })).toBeDisabled();
+  } finally {
+    releaseContent();
+  }
+  await expect(page.getByRole('status')).toHaveText('Mã truy cập không hợp lệ hoặc liên kết đã hết hạn.');
+  await expect(page.getByLabel('Mã truy cập riêng')).toHaveValue('123456');
+  await expect(page.getByRole('button', { name: 'Mở cuộc họp' })).toBeEnabled();
+});
+
 test('public viewer keeps the PIN while waiting for the user to enter it', async ({ page }) => {
   let navigations = 0;
   page.on('request', (request) => {
@@ -90,6 +112,7 @@ test('public viewer keeps the PIN while waiting for the user to enter it', async
 
 test('public viewer handles an empty server error and can retry', async ({ page }) => {
   let requests = 0;
+  let streamRequests = 0;
   await page.route('**/api/public/meetings/abcdefghijklmnop/content', async (route) => {
     requests += 1;
     if (requests === 1) {
@@ -113,8 +136,9 @@ test('public viewer handles an empty server error and can retry', async ({ page 
       },
     });
   });
-  await page.route('**/v1/viewer/**/stream', (route) =>
-    route.fulfill({
+  await page.route('**/v1/viewer/**/stream', (route) => {
+    streamRequests++;
+    return route.fulfill({
       status: 200,
       headers: {
         'access-control-allow-origin': '*',
@@ -123,13 +147,19 @@ test('public viewer handles an empty server error and can retry', async ({ page 
         'content-type': 'text/event-stream',
       },
       body: '',
-    }),
-  );
+    });
+  });
   await page.goto('/m/abcdefghijklmnop');
   await page.getByLabel('Mã truy cập riêng').fill('123456');
   await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
   await expect(page.getByRole('status')).toHaveText('Không thể tải cuộc họp. Vui lòng thử lại sau.');
   await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+  await expect(page.getByText('Synthetic viewer content')).toBeVisible();
+  const reconnect = page.getByRole('button', { name: 'Kết nối lại' });
+  await expect(reconnect).toBeVisible();
+  const previousRequests = streamRequests;
+  await reconnect.click();
+  await expect.poll(() => streamRequests).toBeGreaterThan(previousRequests);
   await expect(page.getByText('Synthetic viewer content')).toBeVisible();
 });
 
@@ -296,9 +326,22 @@ test('public viewer filters its timeline and displays meeting activity and statu
   await expect(meetingInfo).not.toContainText('Đang nói');
   await expect(page.getByText('Latest caption')).toHaveCount(1);
 
+  await page.getByLabel('Tìm nội dung').fill('Caption 29');
+  await page.getByLabel('Người nói', { exact: true }).selectOption('0');
+  await page.getByLabel('Chế độ xem').selectOption('original');
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expect(page.getByRole('separator', { name: 'Điều chỉnh kích thước hai phần' })).toHaveCount(0);
+  await expect(page.getByLabel('Tìm nội dung')).toHaveValue('Caption 29');
+  await expect(page.getByLabel('Người nói', { exact: true })).toHaveValue('0');
+  await expect(page.getByLabel('Chế độ xem')).toHaveValue('original');
+  await page.getByLabel('Tìm nội dung').fill('');
+  await page.getByLabel('Người nói', { exact: true }).selectOption('all');
+  await page.getByLabel('Chế độ xem').selectOption('bilingual');
+
   await page.setViewportSize({ width: 1440, height: 900 });
   const conversation = page.getByRole('region', { name: 'Nội dung cuộc trò chuyện' });
   const separator = page.getByRole('separator', { name: 'Điều chỉnh kích thước hai phần' });
+  await expect(separator).toBeVisible();
   const originalWidth = (await conversation.boundingBox())!.width;
   await separator.focus();
   await page.keyboard.press('ArrowLeft');
