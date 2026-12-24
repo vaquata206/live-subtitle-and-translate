@@ -36,7 +36,7 @@ $env:PATH = "$env:USERPROFILE\.corepack-shims;$env:PATH"
 pnpm install
 Copy-Item .env.example .env.local  # sửa giá trị nếu cần
 Copy-Item .env.test.example .env.test.local # chỉ cần cho integration/E2E test
-pnpm infra:up                      # Postgres, MinIO
+pnpm infra:up                      # Postgres
 pnpm --filter @lst/db db:migrate   # tạo bảng + đồng bộ danh mục tính năng + gói Free
 pnpm dev                           # chạy song song web (:3000), realtime (:4000), extension (watch)
 ```
