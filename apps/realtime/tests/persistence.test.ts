@@ -314,6 +314,20 @@ describe('database publishing authorization', () => {
     expect(writes).toEqual([]);
   });
 
+  it('authorizes protocol 3 at connection but continues enforcing share pause and revision', async () => {
+    const { db, state } = database();
+    const deps = createRealtimeDeps(db);
+    const session = await deps.openSession(principal, { ...hello, protocol: 3 });
+    state.tokenRevoked = true;
+    state.features = [];
+    await expect(deps.validateSession(session)).resolves.toBeUndefined();
+    await expect(deps.handleEvents(session, [final])).resolves.toBeUndefined();
+    await expect(deps.openSession(principal, { ...hello, protocol: 3 })).rejects.toThrow();
+    state.share.status = 'paused';
+    await expect(deps.validateSession(session)).rejects.toThrow();
+    await expect(deps.handleEvents(session, [{ ...final, seq: 2 }])).rejects.toThrow();
+  });
+
   it('validates interim and duplicate events in the transaction without writing them', async () => {
     const { db, state, writes } = database();
     const deps = createRealtimeDeps(db);

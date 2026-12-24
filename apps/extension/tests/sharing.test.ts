@@ -5,10 +5,12 @@ import type { BackgroundRequest, BroadcastEvent } from '../src/lib/messages';
 const mocks = vi.hoisted(() => ({
   loadAuth: vi.fn(),
   connect: vi.fn(),
+  drain: vi.fn(),
   publish: vi.fn(),
   speaking: vi.fn(),
   close: vi.fn(),
   hasPublisher: vi.fn(),
+  canQueuePublisher: vi.fn(),
   update: vi.fn(),
   get: vi.fn(),
 }));
@@ -20,9 +22,11 @@ vi.mock('../src/lib/extension-auth', async (importOriginal) => ({
 }));
 vi.mock('../src/background/publisher', () => ({
   connectPublisher: mocks.connect,
+  drainPublisher: mocks.drain,
   publishEvent: mocks.publish,
   publishSpeakingSpeaker: mocks.speaking,
   hasPublisher: mocks.hasPublisher,
+  canQueuePublisher: mocks.canQueuePublisher,
   closePublisher: mocks.close,
   closeActivePublisher: mocks.close,
 }));
@@ -34,6 +38,7 @@ type Listener = (message: unknown, sender: chrome.runtime.MessageSender, respond
 let listener: Listener;
 let session: Session;
 let storage: Record<string, unknown>;
+let localStorage: Record<string, unknown>;
 const meetingId = '00000000-0000-4000-8000-000000000001';
 const fetchMock = vi.fn();
 
@@ -69,6 +74,7 @@ describe('explicit sharing service worker flow', () => {
       speakerNames: {},
     };
     storage = { captureState: { status: 'listening', sessionId: session.id } satisfies CaptureState };
+    localStorage = {};
     mocks.get.mockImplementation(async () => session);
     mocks.update.mockImplementation(async (_id: string, update: (value: Session) => Session) => {
       session = update(session);
@@ -76,11 +82,22 @@ describe('explicit sharing service worker flow', () => {
     });
     mocks.loadAuth.mockResolvedValue({ accessToken: 'T'.repeat(43), realtimeUrl: 'wss://realtime.example.test' });
     mocks.hasPublisher.mockReturnValue(false);
-    mocks.connect.mockImplementation(async () => {
+    mocks.canQueuePublisher.mockReturnValue(false);
+    mocks.connect.mockImplementation(async (value: Session, remoteMeetingId: string) => {
+      const { publisherOutbox } = await import('../src/background/publisher-outbox');
+      await publisherOutbox.initialise(value.id, remoteMeetingId, 1, 0);
       mocks.hasPublisher.mockReturnValue(true);
+      mocks.canQueuePublisher.mockReturnValue(true);
+    });
+    mocks.drain.mockImplementation(async (id: string) => {
+      const { publisherOutbox } = await import('../src/background/publisher-outbox');
+      const events = await publisherOutbox.list(id);
+      for (const item of events) await publisherOutbox.confirm(id, item.seq);
+      return events.at(-1)?.type === 'meeting.end';
     });
     mocks.close.mockImplementation(async () => {
       mocks.hasPublisher.mockReturnValue(false);
+      mocks.canQueuePublisher.mockReturnValue(false);
     });
     mocks.publish.mockResolvedValue(undefined);
     vi.stubEnv('VITE_WEB_APP_URL', 'https://web.example.test');
@@ -106,6 +123,15 @@ describe('explicit sharing service worker flow', () => {
         ContextType: { OFFSCREEN_DOCUMENT: 'offscreen' },
       },
       storage: {
+        local: {
+          get: async (key: string) => ({ [key]: localStorage[key] }),
+          set: async (values: Record<string, unknown>) => {
+            Object.assign(localStorage, values);
+          },
+          remove: async (key: string) => {
+            delete localStorage[key];
+          },
+        },
         session: {
           get: async (key: string) => ({ [key]: storage[key] }),
           set: async (values: Record<string, unknown>) => {
@@ -148,6 +174,20 @@ describe('explicit sharing service worker flow', () => {
     expect(mocks.publish).not.toHaveBeenCalled();
   });
 
+  it('queues new final content while the publisher connection is interrupted', async () => {
+    await request({ type: 'SHARE_MEETING', sessionId: session.id });
+    mocks.hasPublisher.mockReturnValue(false);
+    await event({
+      type: 'SEGMENT_FINAL',
+      sessionId: session.id,
+      segment: { id: 'offline', speaker: null, text: 'synthetic', start: 1000, end: 1001, isFinal: true },
+    });
+    expect(mocks.publish).toHaveBeenCalledWith(
+      session.id,
+      expect.objectContaining({ type: 'segment.final', segment: expect.objectContaining({ id: 'offline' }) }),
+    );
+  });
+
   it('only forwards speaker signals and names after consent and each resume boundary', async () => {
     session.speakerNames = { 0: 'Synthetic speaker' };
     const interim = (start: number) =>
@@ -185,6 +225,33 @@ describe('explicit sharing service worker flow', () => {
     expect(mocks.speaking).toHaveBeenCalledOnce();
     expect(mocks.publish).toHaveBeenCalledWith(session.id, { type: 'speaker.rename', speaker: 0, name: '' });
   });
+
+  it.each([true, false])(
+    'reports and removes unconfirmed events when pausing, whether the server transition succeeds (%s)',
+    async (succeeds) => {
+      await request({ type: 'SHARE_MEETING', sessionId: session.id });
+      const { publisherOutbox } = await import('../src/background/publisher-outbox');
+      await publisherOutbox.append(session.id, { type: 'speaker.rename', speaker: 0, name: 'Synthetic' });
+      storage[`share:${session.id}`] = { ...(storage[`share:${session.id}`] as object), revision: 1 };
+      if (succeeds) {
+        fetchMock.mockResolvedValueOnce(Response.json({ status: 'paused', revision: 2 }));
+      } else {
+        mocks.loadAuth.mockResolvedValueOnce(null);
+      }
+      const result = await request({ type: 'PAUSE_SHARE', sessionId: session.id });
+      expect(result).toMatchObject(
+        succeeds
+          ? { ok: true, warning: expect.stringContaining('không được gửi lại') }
+          : { ok: false, error: expect.stringContaining('không được gửi lại') },
+      );
+      expect(await publisherOutbox.state(session.id)).toBeNull();
+      if (succeeds) {
+        fetchMock.mockResolvedValueOnce(Response.json({ status: 'active', revision: 3 }));
+        await request({ type: 'RESUME_SHARE', sessionId: session.id });
+        expect(await publisherOutbox.list(session.id)).toEqual([]);
+      }
+    },
+  );
 
   it('reports and safely shortens a speaker name that exceeds the wire limit', async () => {
     session.speakerNames = { 0: 'x'.repeat(79) + '😀' };
@@ -553,14 +620,18 @@ describe('explicit sharing service worker flow', () => {
     expect(storage[`share:${session.id}`]).toBeUndefined();
   });
 
-  it('falls back to the stop endpoint if meeting.end is not acknowledged', async () => {
+  it('preserves pending events when ending fails and lets the user retry', async () => {
     await request({ type: 'SHARE_MEETING', sessionId: session.id });
-    mocks.publish.mockRejectedValueOnce(new Error('ack lost'));
-    fetchMock.mockResolvedValueOnce(Response.json({ ok: true }));
+    mocks.drain.mockRejectedValueOnce(new Error('ack lost'));
     expect(await request({ type: 'STOP_CAPTURE' })).toEqual({ ok: true });
-    expect(mocks.publish).toHaveBeenCalledWith(session.id, expect.objectContaining({ type: 'meeting.end' }));
-    expect(String(fetchMock.mock.calls[1][0])).toContain('/api/extension/share/stop');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(storage[`share:${session.id}`]).toBeDefined();
+    expect(localStorage[`publisher-outbox:${session.id}`]).toMatchObject({
+      events: [expect.objectContaining({ type: 'meeting.end' })],
+    });
+    expect(await request({ type: 'RETRY_SHARE_END', sessionId: session.id })).toEqual({ ok: true });
     expect(storage[`share:${session.id}`]).toBeUndefined();
+    expect(localStorage[`publisher-outbox:${session.id}`]).toBeUndefined();
   });
 
   it('does not backfill segments or translations that began before resume', async () => {
@@ -745,7 +816,7 @@ describe('explicit sharing service worker flow', () => {
     await event({ type: 'SEGMENT_TRANSLATED', sessionId: session.id, id: 'new', translation: 'synthetic translation' });
     expect(mocks.publish.mock.calls.map((call) => call[1].type)).toEqual(['segment.final', 'segment.translation']);
     await request({ type: 'STOP_CAPTURE' });
-    expect(mocks.publish).toHaveBeenLastCalledWith(session.id, expect.objectContaining({ type: 'meeting.end' }));
+    expect(mocks.drain).toHaveBeenCalledWith(session.id);
     expect(session.endedAt).toBeDefined();
     expect(storage.captureState).toMatchObject({ status: 'stopped' });
   });

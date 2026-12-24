@@ -5,7 +5,7 @@ import { z } from 'zod';
  * Bump PROTOCOL_VERSION on breaking changes; the server must accept MIN_SUPPORTED_PROTOCOL..PROTOCOL_VERSION
  * because installed extensions update later than the server.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MIN_SUPPORTED_PROTOCOL = 1;
 
 export const LIMITS = {
@@ -168,6 +168,7 @@ export const ServerToPublisher = z.discriminatedUnion('type', [
     type: z.literal('welcome'),
     meetingId: z.uuid(),
     ackedSeq: seq,
+    shareRevision: z.number().int().positive().optional(),
     shareUrl: z.url().optional(),
     serverProtocol: z.number().int(),
   }),
@@ -182,6 +183,11 @@ export const ServerToPublisher = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('pong'), at: z.number() }),
 ]);
+
+/** Older viewers omit the version and retain continuous authorization and committed-only delivery. */
+export const ViewerStreamQuery = z.object({
+  protocol: z.coerce.number().int().min(1).max(PROTOCOL_VERSION).optional(),
+});
 
 // ---------- Server → viewer, over SSE (`event:` name = `type`) ----------
 

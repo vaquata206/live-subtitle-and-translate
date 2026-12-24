@@ -136,7 +136,7 @@ test('public viewer handles an empty server error and can retry', async ({ page 
       },
     });
   });
-  await page.route('**/v1/viewer/**/stream', (route) => {
+  await page.route('**/v1/viewer/**/stream**', (route) => {
     streamRequests++;
     return route.fulfill({
       status: 200,
@@ -161,6 +161,72 @@ test('public viewer handles an empty server error and can retry', async ({ page 
   await reconnect.click();
   await expect.poll(() => streamRequests).toBeGreaterThan(previousRequests);
   await expect(page.getByText('Synthetic viewer content')).toBeVisible();
+});
+
+test('viewer reconnects automatically and replaces provisional content with a committed snapshot', async ({ page }) => {
+  const meeting = {
+    id: '00000000-0000-4000-8000-000000000001',
+    title: 'Synthetic viewer meeting',
+    status: 'live',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    endedAt: null,
+  };
+  await page.route('**/api/public/meetings/abcdefghijklmnop/content', (route) =>
+    route.fulfill({
+      json: {
+        meeting,
+        speakers: {},
+        segments: [],
+        translations: [],
+        summary: null,
+        grantToken: 'a'.repeat(43),
+        grantExpiresAt: '2099-01-01T00:00:00.000Z',
+      },
+    }),
+  );
+  await page.addInitScript(() => {
+    const fetchOriginal = window.fetch.bind(window);
+    Object.assign(window, { viewerConnections: 0 });
+    window.fetch = async (input, init) => {
+      if (typeof input !== 'string' || !input.includes('/v1/viewer/')) return fetchOriginal(input, init);
+      Reflect.set(window, 'viewerConnections', Number(Reflect.get(window, 'viewerConnections')) + 1);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          Object.assign(window, {
+            viewerPush: (event: unknown) =>
+              controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)),
+            viewerClose: () => controller.close(),
+          });
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    };
+  });
+  const push = (event: unknown) => page.evaluate((value) => Reflect.get(window, 'viewerPush')(value), event);
+  await page.goto('/m/abcdefghijklmnop');
+  await page.getByLabel('Mã truy cập riêng').fill('123456');
+  await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+  await expect.poll(() => page.evaluate(() => Number(Reflect.get(window, 'viewerConnections')))).toBeGreaterThan(0);
+  await push({ type: 'snapshot', meeting, segments: [], translations: [] });
+  await push({
+    type: 'segment',
+    seq: 1,
+    segment: { id: 'pending', speaker: null, start: 0, end: 1, text: 'Synthetic provisional' },
+  });
+  await expect(page.getByText('Synthetic provisional')).toBeVisible();
+  const connections = await page.evaluate(() => Number(Reflect.get(window, 'viewerConnections')));
+  await page.evaluate(() => Reflect.get(window, 'viewerClose')());
+  await expect
+    .poll(() => page.evaluate(() => Number(Reflect.get(window, 'viewerConnections'))))
+    .toBeGreaterThan(connections);
+  await push({
+    type: 'snapshot',
+    meeting,
+    segments: [{ id: 'saved', seq: 2, speaker: null, startMs: 2000, endMs: 3000, text: 'Synthetic committed' }],
+    translations: [],
+  });
+  await expect(page.getByText('Synthetic committed')).toBeVisible();
+  await expect(page.getByText('Synthetic provisional')).toHaveCount(0);
 });
 
 test('public viewer filters its timeline and displays meeting activity and status', async ({ page }) => {

@@ -44,7 +44,7 @@ export function ViewerTimeline({
           <h2 id="transcript-title" className="font-semibold">
             Nội dung cuộc trò chuyện
           </h2>
-          <p className="text-xs text-muted-foreground">Phụ đề và bản dịch đã xác nhận</p>
+          <p className="text-xs text-muted-foreground">Nội dung trực tiếp có thể thay đổi khi kết nối lại</p>
         </div>
       </div>
       <div className="grid gap-3 border-b px-5 py-4 sm:grid-cols-2 xl:grid-cols-3">

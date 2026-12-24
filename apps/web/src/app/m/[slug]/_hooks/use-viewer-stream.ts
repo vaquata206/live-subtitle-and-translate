@@ -1,10 +1,10 @@
 'use client';
 
-import { ViewerEvent } from '@lst/protocol';
+import { PROTOCOL_VERSION, ViewerEvent } from '@lst/protocol';
 import { useEffect, useState } from 'react';
 import type { LifecycleEvent, SharedContent, ViewerStreamStatus } from '../_lib/viewer-types';
 
-/** Owns the current viewer snapshot and its authorized, manually reconnectable event stream. */
+/** Reconnects the authorized stream with a fresh snapshot after a transient interruption. */
 export function useViewerStream(initialContent: SharedContent) {
   const [content, setContent] = useState(initialContent);
   const [lifecycle, setLifecycle] = useState<LifecycleEvent[]>([]);
@@ -21,13 +21,23 @@ export function useViewerStream(initialContent: SharedContent) {
     const controller = new AbortController();
     const configured = process.env.NEXT_PUBLIC_REALTIME_URL ?? 'ws://localhost:4000';
     const base = configured.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/$/, '');
-    const url = `${base}/v1/viewer/${encodeURIComponent(meetingId)}/stream`;
+    const url = `${base}/v1/viewer/${encodeURIComponent(meetingId)}/stream?protocol=${PROTOCOL_VERSION}`;
     let speakingTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retries = 0;
+    let connectedAt = 0;
     let active = false;
     let ended = false;
     const clearSpeaking = () => {
       if (speakingTimer) clearTimeout(speakingTimer);
       setSpeakingSpeaker(null);
+    };
+    const retry = () => {
+      if (controller.signal.aborted || ended) return;
+      if (connectedAt && Date.now() - connectedAt >= 30_000) retries = 0;
+      const delay = Math.min(1_000 * 2 ** retries, 30_000) * (0.8 + Math.random() * 0.4);
+      retries = Math.min(retries + 1, 5);
+      retryTimer = setTimeout(() => void connect(), delay);
     };
 
     async function connect() {
@@ -40,6 +50,11 @@ export function useViewerStream(initialContent: SharedContent) {
           },
           signal: controller.signal,
         });
+        if (response.status === 401 || response.status === 403) {
+          setStreamStatus('disconnected');
+          setError('Quyền xem không còn hiệu lực. Vui lòng mở lại liên kết cuộc họp.');
+          return;
+        }
         if (!response.ok || !response.body) throw new Error('Không thể kết nối luồng cuộc họp.');
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -59,6 +74,8 @@ export function useViewerStream(initialContent: SharedContent) {
             if (!data) continue;
             const payload = ViewerEvent.parse(JSON.parse(data));
             if (payload.type === 'snapshot') {
+              connectedAt = Date.now();
+              setError('');
               setContent((current) => ({
                 ...current,
                 meeting: payload.meeting,
@@ -133,13 +150,17 @@ export function useViewerStream(initialContent: SharedContent) {
           clearSpeaking();
           setViewers(null);
           setStreamStatus(ended ? 'ended' : 'disconnected');
+          retry();
         }
       } catch {
         if (!controller.signal.aborted) {
           clearSpeaking();
           setViewers(null);
           setStreamStatus(ended ? 'ended' : 'disconnected');
-          if (!ended) setError('Không thể kết nối luồng cuộc họp. Hãy thử kết nối lại.');
+          if (!ended) {
+            setError('Kết nối bị gián đoạn. Đang thử kết nối lại.');
+            retry();
+          }
         }
       }
     }
@@ -148,6 +169,7 @@ export function useViewerStream(initialContent: SharedContent) {
     return () => {
       controller.abort();
       if (speakingTimer) clearTimeout(speakingTimer);
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, [grantToken, meetingId, streamAttempt]);
 

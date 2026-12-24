@@ -4,6 +4,7 @@ import {
   isProtocolSupported,
   parsePublisherMessage,
   PROTOCOL_VERSION,
+  ViewerStreamQuery,
   type HelloMessage,
   type PublisherEvent,
   type ServerToPublisher,
@@ -20,6 +21,8 @@ export interface PublishSession {
   ackedSeq: number;
   /** Share revision captured by this publisher; stale sockets cannot publish after pause/resume. */
   shareRevision?: number;
+  /** Protocol 3 authorizes once at connection; meeting/share state is still checked per event. */
+  authorizationMode?: 'connection' | 'continuous';
   principal?: Principal;
 }
 
@@ -79,7 +82,14 @@ export async function buildServer({
   const app = Fastify({ logger, trustProxy: true });
   await app.register(websocket, { options: { maxPayload: maxMessageBytes } });
   type ViewerSubscriber = {
-    enqueue: (data: unknown, id?: string, publisher?: PublishSession, isCurrent?: () => boolean) => void;
+    enqueue: (
+      data: unknown,
+      id?: string,
+      publisher?: PublishSession,
+      isCurrent?: () => boolean,
+      preview?: boolean,
+      legacyOnly?: boolean,
+    ) => void;
     updateCount: (count: number) => void;
   };
   const viewerSubscribers = new Map<string, Set<ViewerSubscriber>>();
@@ -102,9 +112,11 @@ export async function buildServer({
     id?: string,
     publisher?: PublishSession,
     isCurrent?: () => boolean,
+    preview?: boolean,
+    legacyOnly?: boolean,
   ) => {
     for (const subscriber of viewerSubscribers.get(meetingId) ?? []) {
-      subscriber.enqueue(event, id, publisher, isCurrent);
+      subscriber.enqueue(event, id, publisher, isCurrent, preview, legacyOnly);
     }
   };
   const updateViewerCounts = (meetingId: string) => {
@@ -189,8 +201,11 @@ export async function buildServer({
           if (pendingInterim && !stopped) processInterim(current);
         });
     };
-    // Serialises event handling so acks stay in order.
-    let queue: Promise<void> = Promise.resolve();
+    // Admission and persistence have separate ordered queues so committed writes do not block live delivery.
+    let admission: Promise<void> = Promise.resolve();
+    let writes: Promise<void> = Promise.resolve();
+    let receivedSeq = 0;
+    let pendingWrites = 0;
     const helloTimer = setTimeout(() => fail('unauthorized', 'hello timeout'), helloTimeoutMs);
 
     socket.on('close', () => {
@@ -225,10 +240,12 @@ export async function buildServer({
             const opened = await withTimeout(deps.openSession(principal, msg));
             if (stopped) return;
             session = opened;
+            receivedSeq = opened.ackedSeq;
             send({
               type: 'welcome',
               meetingId: session.meetingId,
               ackedSeq: session.ackedSeq,
+              ...(session.shareRevision === undefined ? {} : { shareRevision: session.shareRevision }),
               serverProtocol: PROTOCOL_VERSION,
             });
             // Coalesce missed ticks without overlapping checks or delaying a follow-up until another tick.
@@ -263,8 +280,8 @@ export async function buildServer({
 
       if (!session) return fail('unauthorized', 'send hello first');
       const current = session;
+      if (ending) return;
       if (msg.type === 'segment.interim') {
-        if (ending) return;
         pendingInterim = { speaker: msg.speaker, revision: ++interimRevision };
         processInterim(current);
         return;
@@ -274,30 +291,44 @@ export async function buildServer({
         interimRevision++;
         pendingInterim = undefined;
       }
-      queue = queue
+      const replay = msg.seq <= current.ackedSeq;
+      if (!replay && msg.seq !== receivedSeq + 1) return fail('invalid_message', 'event sequence gap');
+      if (!replay) receivedSeq = msg.seq;
+      if (++pendingWrites > 64) return fail('rate_limited', 'too many pending events');
+      admission = admission
         .then(async () => {
           if (stopped) return;
-          // Replayed events must also pass current authorization.
           await withTimeout(deps.validateSession(current));
           if (stopped) return;
-          const alreadyAcked = msg.seq <= current.ackedSeq;
-          await withTimeout(deps.handleEvents(current, [msg], () => stopped));
-          if (!stopped && !alreadyAcked) {
-            let viewerEvent: unknown = null;
+          let viewerEvent: unknown;
+          if (!replay && msg.type !== 'meeting.end') {
             if (msg.type === 'segment.final') viewerEvent = { type: 'segment', seq: msg.seq, segment: msg.segment };
             if (msg.type === 'segment.translation')
               viewerEvent = { type: 'translation', id: msg.id, lang: msg.lang, text: msg.text };
             if (msg.type === 'speaker.rename') viewerEvent = { type: 'speakers', names: { [msg.speaker]: msg.name } };
             if (msg.type === 'summary.live') viewerEvent = { type: 'summary', text: msg.text, lang: msg.lang };
-            if (msg.type === 'meeting.meta') viewerEvent = { type: 'status', status: 'live' };
-            if (msg.type === 'meeting.end') viewerEvent = { type: 'status', status: 'ended' };
-            if (viewerEvent) fanoutViewer(current.meetingId, viewerEvent, String(msg.seq));
+            if (viewerEvent)
+              fanoutViewer(current.meetingId, viewerEvent, String(msg.seq), current, () => !stopped, true);
           }
-          if (stopped) return;
-          current.ackedSeq = Math.max(current.ackedSeq, msg.seq);
-          // Acknowledge only after storage succeeds, allowing retry after a lost response.
-          send({ type: 'ack', seq: msg.seq });
-          if (msg.type === 'meeting.end') finishMeeting();
+          writes = writes
+            .then(async () => {
+              if (stopped) return;
+              await withTimeout(deps.handleEvents(current, [msg], () => stopped));
+              if (stopped) return;
+              if (viewerEvent)
+                fanoutViewer(current.meetingId, viewerEvent, String(msg.seq), undefined, undefined, false, true);
+              if (!replay && msg.type === 'meeting.meta')
+                fanoutViewer(current.meetingId, { type: 'status', status: 'live' }, String(msg.seq));
+              if (!replay && msg.type === 'meeting.end')
+                fanoutViewer(current.meetingId, { type: 'status', status: 'ended' }, String(msg.seq));
+              current.ackedSeq = Math.max(current.ackedSeq, msg.seq);
+              send({ type: 'ack', seq: msg.seq });
+              if (msg.type === 'meeting.end') finishMeeting();
+            })
+            .catch(failOperation)
+            .finally(() => {
+              pendingWrites--;
+            });
         })
         .catch(failOperation);
     });
@@ -313,6 +344,9 @@ export async function buildServer({
 
   app.get('/v1/viewer/:meetingId/stream', async (req, reply) => {
     const meetingId = (req.params as { meetingId?: string }).meetingId;
+    const query = ViewerStreamQuery.safeParse(req.query);
+    if (!query.success) return reply.code(400).send({ error: 'invalid_query' });
+    const fastDelivery = (query.data.protocol ?? 1) >= 3;
     const authorization = req.headers.authorization;
     const grant =
       typeof authorization === 'string' && authorization.toLowerCase().startsWith('bearer ')
@@ -322,13 +356,23 @@ export async function buildServer({
       return reply.code(403).send({ error: 'invalid_grant' });
     }
     try {
-      if (!(await withViewerTimeout(deps.validateViewerGrant(grant, meetingId))))
+      if (!(await withViewerTimeout(deps.validateViewerGrant(grant, meetingId)))) {
+        if (deps.validateViewerEnd && (await withViewerTimeout(deps.validateViewerEnd(grant, meetingId)))) {
+          return reply
+            .header('Content-Type', 'text/event-stream')
+            .header('Cache-Control', 'no-store')
+            .header('Access-Control-Allow-Origin', '*')
+            .send('event: message\ndata: {"type":"status","status":"ended"}\n\n');
+        }
         return reply.code(403).send({ error: 'invalid_grant' });
+      }
     } catch {
       req.log.error({ code: 'VIEWER_VALIDATION_FAILED' }, 'viewer authorization failed');
       return reply.code(503).send({ error: 'viewer_unavailable' });
     }
 
+    const viewerAllowed = () =>
+      fastDelivery ? Promise.resolve(true) : withViewerTimeout(deps.validateViewerGrant!(grant, meetingId));
     reply.hijack();
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -382,7 +426,7 @@ export async function buildServer({
         while (pendingCount !== undefined && !closed) {
           const count = pendingCount;
           pendingCount = undefined;
-          if (!(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+          if (!(await viewerAllowed())) {
             await endOrClose();
             return;
           }
@@ -407,18 +451,21 @@ export async function buildServer({
           const signal = pendingSignal;
           pendingSignal = undefined;
           if (signal.isCurrent && !signal.isCurrent()) continue;
-          if (!(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+          if (!(await viewerAllowed())) {
             await endOrClose();
             return;
           }
-          try {
-            await withViewerTimeout(deps.validateSession(signal.publisher));
-          } catch (error) {
-            if (error instanceof PublishDeniedError || (error instanceof Error && error.name === 'EntitlementError'))
-              continue;
-            throw error;
+          // Connection-authorized publishers were already checked once before fan-out.
+          if (signal.publisher.authorizationMode !== 'connection') {
+            try {
+              await withViewerTimeout(deps.validateSession(signal.publisher));
+            } catch (error) {
+              if (error instanceof PublishDeniedError || (error instanceof Error && error.name === 'EntitlementError'))
+                continue;
+              throw error;
+            }
           }
-          if (closed || !(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+          if (closed || !(await viewerAllowed())) {
             await endOrClose();
             return;
           }
@@ -439,9 +486,10 @@ export async function buildServer({
         pendingCount = count;
         processCount();
       },
-      enqueue(data, id, publisher, isCurrent) {
+      enqueue(data, id, publisher, isCurrent, preview, legacyOnly) {
         if (closed) return;
-        if (publisher) {
+        if ((preview && !fastDelivery) || (legacyOnly && fastDelivery)) return;
+        if (publisher && !preview) {
           pendingSignal = { data, publisher, isCurrent };
           processSignal();
           return;
@@ -454,11 +502,41 @@ export async function buildServer({
           .then(async () => {
             await synced;
             if (id && /^\d+$/.test(id) && Number(id) <= replayedThrough) return;
-            if (closed || !(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+            if (closed || !(await viewerAllowed())) {
               await endOrClose();
               return;
             }
-            send('message', data, id);
+            if (publisher) {
+              if (isCurrent && !isCurrent()) return;
+              // Avoid repeating the admission check for every protocol 3 viewer.
+              if (publisher.authorizationMode !== 'connection') {
+                try {
+                  await withViewerTimeout(deps.validateSession(publisher));
+                } catch (error) {
+                  if (
+                    error instanceof PublishDeniedError ||
+                    (error instanceof Error && error.name === 'EntitlementError')
+                  )
+                    return;
+                  throw error;
+                }
+              }
+              if (closed || !(await viewerAllowed())) {
+                await endOrClose();
+                return;
+              }
+              if (isCurrent && !isCurrent()) return;
+            }
+            send('message', data, preview ? undefined : id);
+            if (
+              data &&
+              typeof data === 'object' &&
+              'type' in data &&
+              data.type === 'status' &&
+              'status' in data &&
+              data.status === 'ended'
+            )
+              close();
           })
           .catch(() => {
             req.log.error({ code: 'VIEWER_FANOUT_FAILED' }, 'viewer event delivery failed');
@@ -477,7 +555,7 @@ export async function buildServer({
     try {
       if (deps.getViewerSnapshot) {
         const snapshot = await withViewerTimeout(deps.getViewerSnapshot(meetingId));
-        if (closed || !(await withViewerTimeout(deps.validateViewerGrant(grant, meetingId)))) {
+        if (closed || !(await viewerAllowed())) {
           await endOrClose();
           return reply;
         }
@@ -493,7 +571,7 @@ export async function buildServer({
       replayedThrough = afterSeq;
       if (deps.getViewerReplay) {
         const replay = await withViewerTimeout(deps.getViewerReplay(meetingId, afterSeq));
-        if (closed || !(await withViewerTimeout(deps.validateViewerGrant(grant, meetingId)))) {
+        if (closed || !(await viewerAllowed())) {
           await endOrClose();
           return reply;
         }
@@ -519,13 +597,13 @@ export async function buildServer({
         if (closed || checking) return;
         checking = true;
         try {
-          if (!(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+          if (!(await viewerAllowed())) {
             await endOrClose();
             return;
           }
           if (deps.getViewerLifecycle) {
             const lifecycle = await withViewerTimeout(deps.getViewerLifecycle(meetingId, revision));
-            if (closed || !(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+            if (closed || !(await viewerAllowed())) {
               await endOrClose();
               return;
             }

@@ -9,6 +9,7 @@ export type BackgroundRequest =
   | { type: 'LIST_SESSIONS' }
   | { type: 'GET_SESSION'; sessionId: string }
   | { type: 'DELETE_SESSION'; sessionId: string }
+  | { type: 'RETRY_SHARE_END'; sessionId: string }
   | { type: 'SIGN_OUT' }
   | { type: 'SHARE_MEETING'; sessionId: string }
   | { type: 'PAUSE_SHARE'; sessionId: string }
@@ -25,11 +26,12 @@ export interface BackgroundResponses {
     share: { slug: string; pin: string; status: 'active' | 'paused' | 'ended'; revision?: number } | null;
   };
   LIST_SESSIONS: { sessions: SessionMeta[] };
-  GET_SESSION: { session: Session | null };
-  DELETE_SESSION: { ok: true };
+  GET_SESSION: { session: Session | null; pendingShareEnd: boolean };
+  DELETE_SESSION: { ok: true } | { ok: false; error: string };
+  RETRY_SHARE_END: { ok: true } | { ok: false; error: string };
   SIGN_OUT: { ok: true } | { ok: false; error: string };
   SHARE_MEETING: { ok: true; url: string; pin: string } | { ok: false; error: string };
-  PAUSE_SHARE: { ok: true; revision: number } | { ok: false; error: string };
+  PAUSE_SHARE: { ok: true; revision: number; warning?: string } | { ok: false; error: string };
   RESUME_SHARE: { ok: true; revision: number } | { ok: false; error: string };
   RENAME_SPEAKER: { session: Session | null };
   UPDATE_SUMMARY: { session: Session | null };
@@ -68,6 +70,7 @@ const BACKGROUND_TYPES = new Set<string>([
   'LIST_SESSIONS',
   'GET_SESSION',
   'DELETE_SESSION',
+  'RETRY_SHARE_END',
   'SIGN_OUT',
   'SHARE_MEETING',
   'PAUSE_SHARE',

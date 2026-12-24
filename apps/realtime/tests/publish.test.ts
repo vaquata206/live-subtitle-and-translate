@@ -74,9 +74,16 @@ const final = (seq: number) => ({
   segment: { id: `s${seq}`, speaker: 0, text: `line ${seq}`, start: seq, end: seq + 1 },
 });
 
-async function openViewer(publisherUrl: string, includeViewerCounts = false, token = 'a'.repeat(43)) {
+async function openViewer(
+  publisherUrl: string,
+  includeViewerCounts = false,
+  token = 'a'.repeat(43),
+  protocol?: number,
+) {
   const controller = new AbortController();
-  const url = publisherUrl.replace('ws:', 'http:').replace('/v1/publish', `/v1/viewer/${MEETING}/stream`);
+  const url =
+    publisherUrl.replace('ws:', 'http:').replace('/v1/publish', `/v1/viewer/${MEETING}/stream`) +
+    (protocol === undefined ? '' : `?protocol=${protocol}`);
   const response = await fetch(url, {
     headers: { authorization: `Bearer ${token}` },
     signal: controller.signal,
@@ -126,6 +133,184 @@ describe('realtime publish endpoint', () => {
     expect(res.statusCode).toBe(403);
     expect(res.json()).toEqual({ error: 'invalid_grant' });
     await app.close();
+  });
+
+  it('returns only the terminal status to an authorized viewer reconnecting after the meeting ended', async () => {
+    const { deps } = fakeDeps();
+    deps.validateViewerGrant = async () => false;
+    deps.validateViewerEnd = async () => true;
+    deps.getViewerSnapshot = vi.fn(async () => ({ sensitive: 'not sent' }));
+    const viewer = await openViewer(await start(deps));
+    try {
+      expect(await viewer.next()).toEqual({ type: 'status', status: 'ended' });
+      expect(deps.getViewerSnapshot).not.toHaveBeenCalled();
+    } finally {
+      viewer.abort();
+    }
+  });
+
+  it('delivers live content before storage completes but acknowledges only after commit', async () => {
+    const { deps } = fakeDeps();
+    let commit!: () => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => (commit = resolve));
+    const storing = new Promise<void>((resolve) => (started = resolve));
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.handleEvents = async () => {
+      started();
+      await waiting;
+    };
+    const url = await start(deps);
+    const viewer = await openViewer(url, false, 'a'.repeat(43), 3);
+    const legacy = await openViewer(url);
+    const publisher = connect(url);
+    try {
+      await viewer.next();
+      await legacy.next();
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      publisher.send(final(3));
+      publisher.send(final(4));
+      await storing;
+      expect(await viewer.next()).toMatchObject({ type: 'segment', segment: { id: 's3' } });
+      expect(await viewer.next()).toMatchObject({ type: 'segment', segment: { id: 's4' } });
+      const ack = publisher.next((message) => message.type === 'ack');
+      const legacyEvent = legacy.next();
+      expect(
+        await Promise.race([ack.then(() => 'ack'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 30))]),
+      ).toBe('waiting');
+      expect(
+        await Promise.race([
+          legacyEvent.then(() => 'received'),
+          new Promise((resolve) => setTimeout(() => resolve('waiting'), 30)),
+        ]),
+      ).toBe('waiting');
+      commit();
+      expect(await legacyEvent).toMatchObject({ type: 'segment', segment: { id: 's3' } });
+      expect(await ack).toEqual({ type: 'ack', seq: 3 });
+      expect(await publisher.next((message) => message.type === 'ack')).toEqual({ type: 'ack', seq: 4 });
+    } finally {
+      commit();
+      viewer.abort();
+      legacy.abort();
+      publisher.ws.close();
+    }
+  });
+
+  it('does not deliver a queued preview from a continuously authorized publisher after sharing is paused', async () => {
+    const { deps } = fakeDeps();
+    let paused = false;
+    let release!: () => void;
+    let blocked!: () => void;
+    const waiting = new Promise<void>((resolve) => (release = resolve));
+    const validating = new Promise<void>((resolve) => (blocked = resolve));
+    let validations = 0;
+    deps.validateSession = async () => {
+      if (++validations === 2) {
+        blocked();
+        await waiting;
+      }
+      if (paused) throw new PublishDeniedError();
+    };
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    const url = await start(deps);
+    const viewer = await openViewer(url, false, 'a'.repeat(43), 3);
+    const publisher = connect(url);
+    try {
+      await viewer.next();
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      publisher.send(final(3));
+      await validating;
+      paused = true;
+      release();
+      const event = viewer.next();
+      expect(
+        await Promise.race([
+          event.then(() => 'received'),
+          new Promise((resolve) => setTimeout(() => resolve('none'), 50)),
+        ]),
+      ).toBe('none');
+    } finally {
+      release();
+      viewer.abort();
+      publisher.ws.close();
+    }
+  });
+
+  it('validates protocol 3 admission once rather than once per viewer and rejects events after pause', async () => {
+    const { deps } = fakeDeps();
+    let paused = false;
+    deps.openSession = async () => ({ meetingId: MEETING, ackedSeq: 2, authorizationMode: 'connection' });
+    deps.validateSession = vi.fn(async () => {
+      if (paused) throw new PublishDeniedError();
+    });
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    const url = await start(deps);
+    const first = await openViewer(url, false, 'a'.repeat(43), 3);
+    const second = await openViewer(url, false, 'b'.repeat(43), 3);
+    const publisher = connect(url);
+    try {
+      await first.next();
+      await second.next();
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      publisher.send(final(3));
+      expect(await first.next()).toMatchObject({ type: 'segment', segment: { id: 's3' } });
+      expect(await second.next()).toMatchObject({ type: 'segment', segment: { id: 's3' } });
+      await publisher.next((message) => message.type === 'ack');
+      expect(deps.validateSession).toHaveBeenCalledTimes(1);
+      paused = true;
+      publisher.send(final(4));
+      expect(await publisher.next((message) => message.type === 'error')).toMatchObject({ code: 'forbidden' });
+      const event = first.next();
+      expect(
+        await Promise.race([
+          event.then(() => 'received'),
+          new Promise((resolve) => setTimeout(() => resolve('none'), 50)),
+        ]),
+      ).toBe('none');
+    } finally {
+      first.abort();
+      second.abort();
+      publisher.ws.close();
+    }
+  });
+
+  it('keeps a protocol 3 viewer connected after grant revocation until it reconnects', async () => {
+    const { deps } = fakeDeps();
+    let authorized = true;
+    deps.validateViewerGrant = async () => authorized;
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    const url = await start(deps);
+    const viewer = await openViewer(url, false, 'a'.repeat(43), 3);
+    const publisher = connect(url);
+    try {
+      await viewer.next();
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      authorized = false;
+      publisher.send(final(3));
+      expect(await viewer.next()).toMatchObject({ type: 'segment', segment: { id: 's3' } });
+      await publisher.next((message) => message.type === 'ack');
+      const response = await fetch(
+        url.replace('ws:', 'http:').replace('/v1/publish', `/v1/viewer/${MEETING}/stream?protocol=3`),
+        {
+          headers: { authorization: `Bearer ${'a'.repeat(43)}` },
+        },
+      );
+      expect(response.status).toBe(403);
+    } finally {
+      viewer.abort();
+      publisher.ws.close();
+    }
   });
 
   it('updates the connection count when viewers join and leave', async () => {
@@ -551,11 +736,11 @@ describe('realtime publish endpoint', () => {
     expect(await c.next()).toMatchObject({ type: 'error', code: 'unauthorized' });
   });
 
-  it('continues accepting the minimum supported protocol version', async () => {
+  it.each([1, 2])('continues accepting legacy protocol %s', async (protocol) => {
     const { deps } = fakeDeps();
     const c = connect(await start(deps));
     await c.open;
-    c.send(hello({ protocol: 1 }));
+    c.send(hello({ protocol }));
     expect(await c.next()).toMatchObject({ type: 'welcome', serverProtocol: PROTOCOL_VERSION });
     c.ws.close();
   });

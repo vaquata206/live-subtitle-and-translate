@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { isProtocolSupported, parsePublisherMessage, PROTOCOL_VERSION, ServerToPublisher, ViewerEvent } from '../src';
+import {
+  isProtocolSupported,
+  parsePublisherMessage,
+  PROTOCOL_VERSION,
+  ServerToPublisher,
+  ViewerEvent,
+  ViewerStreamQuery,
+} from '../src';
 
 const uuid = '3f1c2b7e-8a4d-4c1e-9f2a-6b5d4e3c2a10';
 
@@ -148,5 +155,12 @@ describe('server and viewer messages', () => {
     expect(isProtocolSupported(1)).toBe(true);
     expect(isProtocolSupported(PROTOCOL_VERSION + 1)).toBe(false);
     expect(isProtocolSupported(0)).toBe(false);
+  });
+
+  it('accepts legacy viewer requests and supported versioned streams', () => {
+    expect(ViewerStreamQuery.parse({})).toEqual({});
+    expect(ViewerStreamQuery.parse({ protocol: '3' })).toEqual({ protocol: 3 });
+    expect(ViewerStreamQuery.safeParse({ protocol: '4' }).success).toBe(false);
+    expect(ViewerStreamQuery.safeParse({ protocol: 'invalid' }).success).toBe(false);
   });
 });

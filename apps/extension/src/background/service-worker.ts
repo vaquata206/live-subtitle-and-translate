@@ -19,11 +19,14 @@ import { applyFinalSegment, applyTranslation, createSession, renameSpeaker } fro
 import type { CaptureState, CaptureStatus, Session } from '@lst/core/types';
 import { LIMITS } from '@lst/protocol';
 import { sessionStore } from './store';
+import { publisherOutbox } from './publisher-outbox';
 import {
   closeActivePublisher,
   closePublisher,
   connectPublisher,
+  drainPublisher,
   hasPublisher,
+  canQueuePublisher,
   publishEvent,
   publishSpeakingSpeaker,
 } from './publisher';
@@ -80,15 +83,18 @@ async function publishWithReconnect(
   session: NonNullable<Awaited<ReturnType<typeof sessionStore.get>>>,
   event: Parameters<typeof publishEvent>[1],
 ) {
-  if (!sharing && !controlling && !stopping && !signingOut && hasPublisher(session.id)) {
+  if (!sharing && !controlling && !stopping && !signingOut && canQueuePublisher(session.id)) {
     try {
       await publishEvent(session.id, event);
-    } catch {
+    } catch (error) {
       broadcast({
         type: 'PUBLISH_STATE',
         sessionId: session.id,
         connected: false,
-        message: 'Không gửi được nội dung chia sẻ. Hãy thử chia sẻ lại; phiên cục bộ vẫn tiếp tục.',
+        message:
+          error instanceof Error && error.message.startsWith('Bộ đệm')
+            ? error.message
+            : 'Không gửi được nội dung chia sẻ. Hãy thử chia sẻ lại; phiên cục bộ vẫn tiếp tục.',
       });
     }
   }
@@ -109,7 +115,7 @@ function publishSpeakerName(session: Session, speaker: number | null, generation
     broadcast({
       type: 'PUBLISH_STATE',
       sessionId: session.id,
-      connected: true,
+      connected: hasPublisher(session.id),
       message: 'Tên người nói quá dài nên được rút gọn khi chia sẻ.',
     });
   }
@@ -241,14 +247,46 @@ async function startCapture(tabId: number): Promise<BackgroundResponses['START_C
 async function endRemoteShare(sessionId: string): Promise<void> {
   const key = `share:${sessionId}`;
   const saved = (await chrome.storage.session.get(key))[key] as SavedShare | undefined;
-  if (!saved?.attempted && !saved?.slug && !saved?.meetingId) return;
-  if (hasPublisher(sessionId)) {
+  let outbox = await publisherOutbox.state(sessionId);
+  if (!saved?.attempted && !saved?.slug && !saved?.meetingId && !outbox) return;
+  if (outbox) {
     try {
-      await publishEvent(sessionId, { type: 'meeting.end', endedAt: Date.now() });
-      await closePublisher(sessionId);
+      if (!outbox.endConfirmed) {
+        const session = await sessionStore.get(sessionId);
+        if (!session) throw new Error('Không tìm thấy phiên cục bộ.');
+        const endingQueued = outbox.events.some((event) => event.type === 'meeting.end');
+        if (!hasPublisher(sessionId)) {
+          const auth = await loadExtensionAuth();
+          if (!auth?.realtimeUrl) throw new Error('Không thể kết nối để gửi nội dung chờ.');
+          try {
+            await connectPublisher(session, outbox.meetingId, auth.accessToken, auth.realtimeUrl);
+          } catch (error) {
+            const status = await readShareStatus(sessionId, auth.accessToken);
+            if (
+              status?.meetingId === outbox.meetingId &&
+              status.meetingStatus === 'ended' &&
+              outbox.events.length === 1 &&
+              outbox.events[0]?.type === 'meeting.end'
+            ) {
+              await chrome.storage.session.remove(key);
+              await publisherOutbox.discard(sessionId);
+              return;
+            }
+            throw error;
+          }
+        }
+        if (outbox.events.length) await drainPublisher(sessionId);
+        if (!endingQueued) {
+          await publisherOutbox.append(sessionId, { type: 'meeting.end', endedAt: session.endedAt ?? Date.now() });
+          await drainPublisher(sessionId);
+        }
+      }
+      outbox = await publisherOutbox.state(sessionId);
+      if (!outbox?.endConfirmed) throw new Error('Không thể xác nhận kết thúc chia sẻ.');
       await chrome.storage.session.remove(key);
+      await publisherOutbox.discard(sessionId);
       return;
-    } catch {
+    } finally {
       await closePublisher(sessionId);
     }
   }
@@ -318,18 +356,31 @@ async function pauseShare(sessionId: string): Promise<BackgroundResponses['PAUSE
   publishFromSeconds = Infinity;
   sharedSegments.clear();
   await closePublisher(sessionId);
+  const discarded = await publisherOutbox.discard(sessionId);
+  const warning = discarded
+    ? 'Một số nội dung chờ sẽ không được gửi lại; nội dung vẫn còn trong phiên cục bộ.'
+    : undefined;
+  const failure = (error: string) => ({ ok: false as const, error: warning ? `${error} ${warning}` : error });
+  if (discarded) {
+    broadcast({
+      type: 'PUBLISH_STATE',
+      sessionId,
+      connected: false,
+      message: 'Nội dung chờ trước khi tạm dừng sẽ không được gửi lại; phiên cục bộ vẫn được giữ.',
+    });
+  }
 
   const auth = await loadExtensionAuth();
   if (!auth || extensionAuthStatus(auth) !== 'signed_in') {
-    return { ok: false, error: 'Phiên đăng nhập không còn hiệu lực để dừng chia sẻ.' };
+    return failure('Phiên đăng nhập không còn hiệu lực để dừng chia sẻ.');
   }
   const key = `share:${sessionId}`;
   const saved = (await chrome.storage.session.get(key))[key] as SavedShare | undefined;
-  if (!saved?.slug) return { ok: false, error: 'Meeting này chưa có chia sẻ đang hoạt động.' };
+  if (!saved?.slug) return failure('Meeting này chưa có chia sẻ đang hoạt động.');
   // Older saved shares may lack a revision; use the server's value rather than guessing.
   const revision = saved.revision ?? (await reconcileShareStatus(sessionId, auth.accessToken, saved))?.revision;
   if (revision === undefined || !Number.isSafeInteger(revision) || revision < 1) {
-    return { ok: false, error: 'Không thể xác nhận phiên bản chia sẻ. Hãy thử lại.' };
+    return failure('Không thể xác nhận phiên bản chia sẻ. Hãy thử lại.');
   }
 
   let confirmedRevision: number | undefined;
@@ -354,7 +405,7 @@ async function pauseShare(sessionId: string): Promise<BackgroundResponses['PAUSE
     if (status?.meetingStatus === 'live' && status.status === 'paused' && status.revision >= revision)
       confirmedRevision = status.revision;
   }
-  if (confirmedRevision === undefined) return { ok: false, error: 'Không thể xác nhận đã dừng chia sẻ. Hãy thử lại.' };
+  if (confirmedRevision === undefined) return failure('Không thể xác nhận đã dừng chia sẻ. Hãy thử lại.');
   await chrome.storage.session.set({
     [key]: { ...saved, status: 'paused', revision: confirmedRevision, attempted: true },
   });
@@ -363,9 +414,9 @@ async function pauseShare(sessionId: string): Promise<BackgroundResponses['PAUSE
     sessionId,
     connected: false,
     status: 'paused',
-    message: 'Chia sẻ đã tạm dừng.',
+    message: warning ?? 'Chia sẻ đã tạm dừng.',
   });
-  return { ok: true, revision: confirmedRevision };
+  return { ok: true, revision: confirmedRevision, ...(warning ? { warning } : {}) };
 }
 
 /**
@@ -693,11 +744,38 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
     }
     case 'LIST_SESSIONS':
       return { sessions: await sessionStore.list() };
-    case 'GET_SESSION':
-      return { session: await sessionStore.get(msg.sessionId) };
-    case 'DELETE_SESSION':
+    case 'GET_SESSION': {
+      const session = await sessionStore.get(msg.sessionId);
+      const saved = (await chrome.storage.session.get(`share:${msg.sessionId}`))[`share:${msg.sessionId}`] as
+        SavedShare | undefined;
+      const outbox = await publisherOutbox.state(msg.sessionId);
+      return { session, pendingShareEnd: Boolean(session?.endedAt && (outbox || saved?.attempted)) };
+    }
+    case 'DELETE_SESSION': {
+      const session = await sessionStore.get(msg.sessionId);
+      const saved = (await chrome.storage.session.get(`share:${msg.sessionId}`))[`share:${msg.sessionId}`] as
+        SavedShare | undefined;
+      const outbox = await publisherOutbox.state(msg.sessionId);
+      if (session?.endedAt && (outbox || saved?.attempted)) {
+        return { ok: false, error: 'Hãy hoàn tất kết thúc chia sẻ trước khi xóa phiên này.' };
+      }
       await sessionStore.delete(msg.sessionId);
+      await publisherOutbox.discard(msg.sessionId);
       return { ok: true };
+    }
+    case 'RETRY_SHARE_END': {
+      const state = await getState();
+      const session = await sessionStore.get(msg.sessionId);
+      if (isActive(state) || !session?.endedAt)
+        return { ok: false, error: 'Chỉ thử lại kết thúc khi không có phiên đang ghi.' };
+      try {
+        await endRemoteShare(msg.sessionId);
+        if (state.sessionId === msg.sessionId) await setState({ message: undefined });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Chưa thể lưu nội dung chờ và kết thúc chia sẻ. Hãy thử lại.' };
+      }
+    }
     case 'SIGN_OUT':
       if (signingOut) return { ok: false, error: 'Đang đăng xuất. Hãy thử lại.' };
       signingOut = true;
@@ -737,7 +815,7 @@ async function handleRequest(msg: BackgroundRequest): Promise<unknown> {
       return controlling;
     case 'RENAME_SPEAKER': {
       const generation = publishGeneration;
-      const eligible = !sharing && !controlling && !stopping && !signingOut && hasPublisher(msg.sessionId);
+      const eligible = !sharing && !controlling && !stopping && !signingOut && canQueuePublisher(msg.sessionId);
       const session = await sessionStore.update(msg.sessionId, (s) => renameSpeaker(s, msg.speaker, msg.name));
       if (session) {
         broadcast({ type: 'SESSION_UPDATED', session });
@@ -815,7 +893,7 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
         !controlling &&
         !stopping &&
         !signingOut &&
-        hasPublisher(ev.sessionId) &&
+        canQueuePublisher(ev.sessionId) &&
         ev.segment.start >= publishFromSeconds;
       await sessionStore
         .update(ev.sessionId, (s) => applyFinalSegment(s, ev.segment))
@@ -828,7 +906,7 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
             !controlling &&
             !stopping &&
             !signingOut &&
-            hasPublisher(session.id)
+            canQueuePublisher(session.id)
           ) {
             sharedSegments.add(ev.segment.id);
             publishSpeakerName(session, ev.segment.speaker, generation);
@@ -849,7 +927,7 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
     }
     case 'SEGMENT_TRANSLATED': {
       const generation = publishGeneration;
-      const eligible = !sharing && !controlling && !stopping && !signingOut && hasPublisher(ev.sessionId);
+      const eligible = !sharing && !controlling && !stopping && !signingOut && canQueuePublisher(ev.sessionId);
       await sessionStore
         .update(ev.sessionId, (s) => applyTranslation(s, ev.id, ev.translation, ev.error))
         .then((session) => {

@@ -35,6 +35,7 @@ const els = {
   shareMeeting: $<HTMLButtonElement>('shareMeeting'),
   pauseShare: $<HTMLButtonElement>('pauseShare'),
   resumeShare: $<HTMLButtonElement>('resumeShare'),
+  retryShareEnd: $<HTMLButtonElement>('retryShareEnd'),
   shareResult: $<HTMLElement>('shareResult'),
   shareOutput: $<HTMLDivElement>('shareOutput'),
   shareQr: $<HTMLCanvasElement>('shareQr'),
@@ -68,6 +69,7 @@ let settings: Settings;
 let shareState: 'none' | 'active' | 'paused' | 'ended' | 'error' | 'creating' | 'pausing' | 'resuming' = 'none';
 let shareLink: { url: string; pin: string } | null = null;
 let shareSessionId: string | null = null;
+let pendingShareEnd = false;
 const accountPanel = initAccountPanel(els);
 
 const summaryTab = initSummaryTab({
@@ -164,6 +166,8 @@ function renderShareControls() {
   els.shareMeeting.hidden = shareState === 'active' || shareState === 'paused' || busy || shareState === 'ended';
   els.pauseShare.hidden = shareState !== 'active';
   els.resumeShare.hidden = shareState !== 'paused';
+  els.retryShareEnd.hidden = !pendingShareEnd || !viewedSessionId;
+  els.retryShareEnd.disabled = isActive() || busy;
   els.shareMeeting.disabled = !activeCapture || busy;
   els.pauseShare.disabled = !activeCapture || busy;
   els.resumeShare.disabled = !activeCapture || busy;
@@ -387,6 +391,8 @@ function scheduleSessionListRefresh() {
 
 async function viewSession(id: string | null) {
   viewedSessionId = id;
+  pendingShareEnd = false;
+  renderShareControls();
   renderInterim(null);
   if (!id) {
     session = null;
@@ -396,9 +402,14 @@ async function viewSession(id: string | null) {
   }
   loadingSession = true;
   bufferedEvents = [];
-  const { session: loaded } = await sendToBackground({ type: 'GET_SESSION', sessionId: id });
+  const { session: loaded, pendingShareEnd: pendingEnd } = await sendToBackground({
+    type: 'GET_SESSION',
+    sessionId: id,
+  });
   if (viewedSessionId !== id) return;
   session = loaded;
+  pendingShareEnd = pendingEnd;
+  renderShareControls();
   loadingSession = false;
   const pending = bufferedEvents;
   bufferedEvents = [];
@@ -474,6 +485,7 @@ chrome.runtime.onMessage.addListener((msg: BroadcastEvent & { target?: string })
         clearShareOutput();
       }
       renderStatus();
+      if (!isActive() && msg.state.sessionId === viewedSessionId) void viewSession(viewedSessionId);
       if (isActive() && msg.state.sessionId && msg.state.sessionId !== prevSession) {
         hideNotice();
         void viewSession(msg.state.sessionId).then(refreshSessionList);
@@ -586,6 +598,7 @@ els.shareMeeting.addEventListener('click', async () => {
 
 els.pauseShare.addEventListener('click', async () => {
   if (!captureState.sessionId || !isActive() || shareState !== 'active') return;
+  let warning: string | undefined;
   shareState = 'pausing';
   els.shareResult.textContent = 'Đang xác nhận dừng chia sẻ…';
   renderShareControls();
@@ -595,18 +608,20 @@ els.pauseShare.addEventListener('click', async () => {
       sessionId: captureState.sessionId,
     });
     if (!result.ok) {
-      shareState = 'active';
+      shareState = 'error';
       els.shareResult.textContent = result.error;
     } else {
       shareState = 'paused';
       shareSessionId = captureState.sessionId;
+      warning = result.warning;
       els.shareResult.textContent = 'Chia sẻ đã tạm dừng.';
     }
   } catch {
-    shareState = 'active';
+    shareState = 'error';
     els.shareResult.textContent = 'Không thể xác nhận dừng chia sẻ. Hãy thử lại.';
   } finally {
     renderShareControls();
+    if (warning) els.shareResult.textContent = warning;
   }
 });
 
@@ -631,6 +646,24 @@ els.resumeShare.addEventListener('click', async () => {
   } catch {
     shareState = 'paused';
     els.shareResult.textContent = 'Không thể xác nhận tiếp tục chia sẻ. Hãy thử lại.';
+  } finally {
+    renderShareControls();
+  }
+});
+
+els.retryShareEnd.addEventListener('click', async () => {
+  if (!viewedSessionId || isActive()) return;
+  els.retryShareEnd.disabled = true;
+  try {
+    const result = await sendToBackground({ type: 'RETRY_SHARE_END', sessionId: viewedSessionId });
+    if (result.ok) {
+      pendingShareEnd = false;
+      els.shareResult.textContent = 'Đã lưu nội dung chờ và kết thúc chia sẻ.';
+    } else {
+      els.shareResult.textContent = result.error;
+    }
+  } catch {
+    els.shareResult.textContent = 'Không thể kết thúc chia sẻ. Hãy thử lại.';
   } finally {
     renderShareControls();
   }
@@ -723,7 +756,11 @@ els.deleteSession.addEventListener('click', async () => {
   }
   clearTimeout(deleteTimer);
   resetDeleteButton();
-  await sendToBackground({ type: 'DELETE_SESSION', sessionId: session.id });
+  const deleted = await sendToBackground({ type: 'DELETE_SESSION', sessionId: session.id });
+  if (!deleted.ok) {
+    showNotice(deleted.error);
+    return;
+  }
   const { sessions } = await sendToBackground({ type: 'LIST_SESSIONS' });
   renderSessionOptions(sessions);
   await viewSession(sessions[0]?.id ?? null);
@@ -757,6 +794,10 @@ async function init() {
   captureState = state;
   session = current;
   viewedSessionId = current?.id ?? null;
+  if (current?.endedAt) {
+    const result = await sendToBackground({ type: 'GET_SESSION', sessionId: current.id });
+    pendingShareEnd = result.pendingShareEnd;
+  }
   if (share && isActive()) {
     shareState = share.status === 'ended' ? 'ended' : share.status;
     shareSessionId = current?.id ?? captureState.sessionId ?? null;

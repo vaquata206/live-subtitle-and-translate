@@ -137,9 +137,8 @@ async function validatePrincipal(db: Reader, principal: Principal) {
   if (!active || active.userId !== principal.userId) throw new PublishDeniedError();
 }
 
-async function validateShareAndFeatures(db: Reader, session: PublishSession) {
+async function validateShareState(db: Reader, session: PublishSession) {
   if (!session.principal) throw new PublishDeniedError();
-  await validatePrincipal(db, session.principal);
   const [share] = await db
     .select({
       enabled: meetingShares.enabled,
@@ -158,6 +157,12 @@ async function validateShareAndFeatures(db: Reader, session: PublishSession) {
   ) {
     throw new PublishDeniedError();
   }
+}
+
+async function validateShareAndFeatures(db: Reader, session: PublishSession) {
+  if (!session.principal) throw new PublishDeniedError();
+  await validatePrincipal(db, session.principal);
+  await validateShareState(db, session);
   await resolvePublishFeature(db, session.principal.userId);
 }
 
@@ -170,7 +175,8 @@ async function validateSession(db: Reader, session: PublishSession) {
   if (!session.principal || !meeting || meeting.ownerId !== session.principal.userId || meeting.status !== 'live') {
     throw new PublishDeniedError();
   }
-  await validateShareAndFeatures(db, session);
+  if (session.authorizationMode === 'connection') await validateShareState(db, session);
+  else await validateShareAndFeatures(db, session);
 }
 
 /** Supplies database-backed authentication, meeting admission and transactional event storage to Fastify. */
@@ -262,7 +268,13 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           .where(eq(meetingShares.meetingId, meeting.id))
           .limit(1);
         if (!share) throw new PublishDeniedError();
-        const session = { meetingId: meeting.id, ackedSeq: meeting.lastSeq, shareRevision: share.revision, principal };
+        const session: PublishSession = {
+          meetingId: meeting.id,
+          ackedSeq: meeting.lastSeq,
+          shareRevision: share.revision,
+          principal,
+          authorizationMode: hello.protocol >= 3 ? 'connection' : 'continuous',
+        };
         await validateShareAndFeatures(db, session);
         // The committed database sequence, not the client's resume hint, determines the next accepted event.
         return session;
@@ -292,7 +304,8 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
         ) {
           throw new PublishDeniedError();
         }
-        await validateShareAndFeatures(tx, session);
+        if (session.authorizationMode === 'connection') await validateShareState(tx, session);
+        else await validateShareAndFeatures(tx, session);
         if (isStopped()) throw new PublishDeniedError();
         let lastSeq = meeting.lastSeq;
         let ended = false;
