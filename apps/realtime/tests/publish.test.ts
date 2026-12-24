@@ -82,6 +82,18 @@ describe('realtime publish endpoint', () => {
     await app.close();
   });
 
+  it('rejects viewer streams without a valid bearer grant', async () => {
+    const app = await buildServer({ deps: denyAllDeps, logger: false });
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/viewer/${MEETING}/stream`,
+      headers: { authorization: `Bearer ${'a'.repeat(64)}` },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ error: 'invalid_grant' });
+    await app.close();
+  });
+
   it('handshakes, acks in order and skips already-acked events', async () => {
     const { deps, stored } = fakeDeps();
     const c = connect(await start(deps));

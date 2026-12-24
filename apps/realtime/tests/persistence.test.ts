@@ -264,7 +264,7 @@ describe('database publishing authorization', () => {
     const deps = createRealtimeDeps(db);
     const session = await deps.openSession(principal, hello);
     await deps.handleEvents(session, [final]);
-    expect(writes).toEqual(['insert', 'insert', 'update']);
+    expect(writes).toEqual(['insert', 'insert', 'insert', 'update']);
     expect(session.ackedSeq).toBe(1);
   });
 

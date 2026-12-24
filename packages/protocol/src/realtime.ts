@@ -185,6 +185,27 @@ export const ServerToPublisher = z.discriminatedUnion('type', [
 // ---------- Server → viewer, over SSE (`event:` name = `type`) ----------
 
 export const ViewerEvent = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('snapshot'),
+    meeting: z.object({
+      id: z.uuid(),
+      title: z.string(),
+      status: z.enum(['live', 'ended']),
+      startedAt: z.string(),
+      endedAt: z.string().nullable(),
+    }),
+    shareStatus: z.enum(['active', 'paused']).optional(),
+    segments: z.array(
+      z.object({
+        id: segmentId,
+        speaker: z.number().int().nullable(),
+        startMs: z.number().int().nonnegative(),
+        endMs: z.number().int().nonnegative(),
+        text: z.string(),
+      }),
+    ),
+    translations: z.array(z.object({ segmentId: segmentId, lang: langCode, text: z.string() })),
+  }),
   z.object({ type: z.literal('segment'), segment: SegmentFinalEvent.shape.segment }),
   z.object({ type: z.literal('translation'), id: segmentId, lang: langCode, text: z.string() }),
   z.object({ type: z.literal('interim'), speaker: z.number().int().nullable(), text: z.string() }),

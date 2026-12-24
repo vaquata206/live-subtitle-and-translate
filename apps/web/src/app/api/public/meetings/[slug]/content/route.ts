@@ -2,6 +2,7 @@ import { and, asc, count, eq, gt, schema } from '@lst/db';
 import { EntitlementError, requireFeature } from '@lst/entitlements';
 import { MeetingShareSlugParamsSchema, PublicMeetingContentRequestSchema } from '@lst/protocol/auth';
 import { NextResponse, type NextRequest } from 'next/server';
+import { createHash, randomBytes } from 'node:crypto';
 import { getServerDb } from '@/lib/auth/server';
 import { resolveEffectiveUserEntitlements } from '@/lib/auth/entitlements';
 import { canReadRetainedContent } from '@/lib/meetings/retention';
@@ -25,6 +26,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       pinHash: schema.meetingShares.pinHash,
       enabled: schema.meetingShares.enabled,
       expiresAt: schema.meetingShares.expiresAt,
+      shareVersion: schema.meetingShares.version,
+      shareStatus: schema.meetingShares.status,
       allowTranscriptAfter: schema.meetingShares.allowTranscriptAfter,
     })
     .from(schema.meetingShares)
@@ -37,7 +40,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     !share.enabled ||
     (share.expiresAt && share.expiresAt <= new Date()) ||
     !share.pinHash ||
-    (share.status === 'ended' && !share.allowTranscriptAfter)
+    share.status !== 'live'
   ) {
     return NextResponse.json({ error: 'not_found' }, { status: 404 });
   }
@@ -70,6 +73,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!canReadRetainedContent(entitlements, share)) {
     return NextResponse.json({ error: 'not_found' }, { status: 404 });
   }
+
+  const grantToken = randomBytes(32).toString('base64url');
+  const grantExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+  await db.insert(schema.viewerGrants).values({
+    meetingId: share.meetingId,
+    tokenHash: createHash('sha256').update(grantToken).digest('hex'),
+    shareVersion: share.shareVersion,
+    expiresAt: grantExpiresAt,
+  });
 
   const metadata = {
     id: share.meetingId,
@@ -112,7 +124,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .limit(1),
   ]);
   return NextResponse.json(
-    { meeting: metadata, segments, translations, summary: summary ?? null },
+    {
+      meeting: metadata,
+      segments,
+      translations,
+      summary: summary ?? null,
+      grantToken,
+      grantExpiresAt: grantExpiresAt.toISOString(),
+    },
     {
       headers: { 'Cache-Control': 'no-store' },
     },

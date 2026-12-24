@@ -34,6 +34,13 @@ export interface RealtimeDeps {
   validateSession(session: PublishSession): Promise<void>;
   /** Stores events before resolving; the DB implementation does not yet provide viewer fan-out. */
   handleEvents(session: PublishSession, events: PublisherEvent[], isStopped?: () => boolean): Promise<void>;
+  validateViewerGrant?(grantToken: string, meetingId: string): Promise<boolean>;
+  getViewerSnapshot?(meetingId: string): Promise<unknown>;
+  getViewerReplay?(meetingId: string, afterSeq: number): Promise<Array<{ seq: number; event: unknown }>>;
+  getViewerLifecycle?(
+    meetingId: string,
+    afterRevision: number,
+  ): Promise<Array<{ revision: number; action: 'paused' | 'resumed'; at: number }>>;
 }
 
 export interface ServerOptions {
@@ -69,6 +76,12 @@ export async function buildServer({
 }: ServerOptions) {
   const app = Fastify({ logger, trustProxy: true });
   await app.register(websocket, { options: { maxPayload: maxMessageBytes } });
+  const viewerSubscribers = new Map<string, Set<{ send: (event: string, data: unknown, id?: string) => void }>>();
+  const fanoutViewer = (meetingId: string, event: unknown, id?: string) => {
+    for (const subscriber of viewerSubscribers.get(meetingId) ?? []) {
+      subscriber.send('message', event, id);
+    }
+  };
 
   app.get('/health', async () => ({ status: 'ok', service: 'realtime', protocol: PROTOCOL_VERSION }));
 
@@ -197,6 +210,16 @@ export async function buildServer({
           await withTimeout(deps.validateSession(current));
           if (stopped) return;
           await withTimeout(deps.handleEvents(current, [msg], () => stopped));
+          if (!stopped && msg.type !== 'segment.interim') {
+            let viewerEvent: unknown = null;
+            if (msg.type === 'segment.final') viewerEvent = { type: 'segment', segment: msg.segment };
+            if (msg.type === 'segment.translation')
+              viewerEvent = { type: 'translation', id: msg.id, lang: msg.lang, text: msg.text };
+            if (msg.type === 'summary.live') viewerEvent = { type: 'summary', text: msg.text, lang: msg.lang };
+            if (msg.type === 'meeting.meta') viewerEvent = { type: 'status', status: 'live' };
+            if (msg.type === 'meeting.end') viewerEvent = { type: 'status', status: 'ended' };
+            if (viewerEvent) fanoutViewer(current.meetingId, viewerEvent, String(msg.seq));
+          }
           if (stopped || msg.type === 'segment.interim') return;
           current.ackedSeq = Math.max(current.ackedSeq, msg.seq);
           // Acknowledge only after storage succeeds, allowing retry after a lost response.
@@ -205,6 +228,115 @@ export async function buildServer({
         })
         .catch(failOperation);
     });
+  });
+
+  app.options('/v1/viewer/:meetingId/stream', async (_req, reply) => {
+    return reply
+      .header('Access-Control-Allow-Origin', '*')
+      .header('Access-Control-Allow-Headers', 'Authorization, Accept, Last-Event-ID')
+      .header('Access-Control-Allow-Methods', 'GET, OPTIONS')
+      .send();
+  });
+
+  app.get('/v1/viewer/:meetingId/stream', async (req, reply) => {
+    const meetingId = (req.params as { meetingId?: string }).meetingId;
+    const authorization = req.headers.authorization;
+    const grant =
+      typeof authorization === 'string' && authorization.toLowerCase().startsWith('bearer ')
+        ? authorization.slice(7).trim()
+        : undefined;
+    if (
+      !meetingId ||
+      !grant ||
+      !/^[A-Za-z0-9_-]{32,128}$/.test(grant) ||
+      !deps.validateViewerGrant ||
+      !(await deps.validateViewerGrant(grant, meetingId))
+    ) {
+      return reply.code(403).send({ error: 'invalid_grant' });
+    }
+
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'Access-Control-Allow-Origin': '*',
+    });
+
+    const subscriber = {
+      send: (event: string, data: unknown, id?: string) => {
+        if (reply.raw.destroyed) return;
+        if (id) reply.raw.write(`id: ${id}\n`);
+        reply.raw.write(`event: ${event}\n`);
+        reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
+      },
+    };
+    const subscribers = viewerSubscribers.get(meetingId) ?? new Set();
+    subscribers.add(subscriber);
+    viewerSubscribers.set(meetingId, subscribers);
+
+    let closed = false;
+    const timerHolder: { current?: ReturnType<typeof setInterval> } = {};
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (timerHolder.current) clearInterval(timerHolder.current);
+      subscribers.delete(subscriber);
+      if (!reply.raw.destroyed) reply.raw.end();
+    };
+    req.raw.on('close', close);
+
+    try {
+      if (deps.getViewerSnapshot) {
+        const snapshot = await deps.getViewerSnapshot(meetingId);
+        subscriber.send(
+          'snapshot',
+          snapshot && typeof snapshot === 'object'
+            ? { type: 'snapshot', ...(snapshot as Record<string, unknown>) }
+            : { type: 'snapshot', meeting: null, segments: [], translations: [] },
+        );
+      }
+      const lastEventId = req.headers['last-event-id'];
+      const afterSeq = typeof lastEventId === 'string' && /^\d+$/.test(lastEventId) ? Number(lastEventId) : 0;
+      if (deps.getViewerReplay) {
+        const replay = await deps.getViewerReplay(meetingId, afterSeq);
+        for (const item of replay) subscriber.send('message', item.event, String(item.seq));
+      }
+    } catch {
+      reply.raw.write('event: error\ndata: {"error":"viewer_sync_failed"}\n\n');
+      close();
+      return reply;
+    }
+
+    let revision = 0;
+    timerHolder.current = setInterval(() => {
+      void (async () => {
+        if (closed) return;
+        try {
+          if (!(await deps.validateViewerGrant?.(grant, meetingId))) {
+            subscriber.send('status', { type: 'status', status: 'ended' });
+            close();
+            return;
+          }
+          if (deps.getViewerLifecycle) {
+            const lifecycle = await deps.getViewerLifecycle(meetingId, revision);
+            for (const item of lifecycle) {
+              subscriber.send(
+                'share.lifecycle',
+                { type: 'share.lifecycle', action: item.action, revision: item.revision, at: item.at },
+                `lifecycle:${item.revision}`,
+              );
+              revision = Math.max(revision, item.revision);
+            }
+          }
+        } catch {
+          subscriber.send('error', { error: 'viewer_sync_failed' });
+          close();
+        }
+      })();
+    }, validationIntervalMs);
+
+    return reply;
   });
 
   return app;

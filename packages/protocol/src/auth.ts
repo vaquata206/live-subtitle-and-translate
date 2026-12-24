@@ -161,6 +161,10 @@ export const PublicMeetingContentRequestSchema = z.object({
   pin: z.string().regex(/^\d{6,12}$/),
 });
 
+export const PublicViewerGrantQuerySchema = z.object({
+  grant: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
+});
+
 export const AssignRoleSchema = z.object({ roleId: z.uuid() });
 
 export const MeetingMetadataQuerySchema = z.object({

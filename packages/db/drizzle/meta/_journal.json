@@ -78,6 +78,13 @@
       "when": 1798039357845,
       "tag": "0010_even_talisman",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798044438958,
+      "tag": "0011_flawless_fixer",
+      "breakpoints": true
     }
   ]
 }

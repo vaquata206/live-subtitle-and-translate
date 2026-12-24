@@ -374,6 +374,42 @@ export const shareLifecycleEvents = pgTable(
   ],
 );
 
+/** Short-lived opaque grant issued after a public viewer verifies a meeting PIN. */
+export const viewerGrants = pgTable(
+  'viewer_grants',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    meetingId: uuid('meeting_id')
+      .notNull()
+      .references(() => meetings.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    shareVersion: integer('share_version').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('viewer_grants_meeting_expiry_idx').on(t.meetingId, t.expiresAt)],
+);
+
+/** Realtime replay payload retained for 24 hours and deduplicated by meeting sequence. */
+export const viewerEvents = pgTable(
+  'viewer_events',
+  {
+    meetingId: uuid('meeting_id')
+      .notNull()
+      .references(() => meetings.id, { onDelete: 'cascade' }),
+    seq: bigint('seq', { mode: 'number' }).notNull(),
+    event: text('event').notNull(),
+    payload: jsonb('payload').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.meetingId, t.seq] }),
+    index('viewer_events_meeting_expiry_idx').on(t.meetingId, t.expiresAt),
+  ],
+);
+
 export const speakers = pgTable(
   'speakers',
   {

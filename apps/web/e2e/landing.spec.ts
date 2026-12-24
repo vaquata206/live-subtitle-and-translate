@@ -1,6 +1,51 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
+test('public viewer handles an empty server error and can retry', async ({ page }) => {
+  let requests = 0;
+  await page.route('**/api/public/meetings/abcdefghijklmnop/content', async (route) => {
+    requests += 1;
+    if (requests === 1) {
+      await route.fulfill({ status: 500, body: '' });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        meeting: {
+          id: '00000000-0000-4000-8000-000000000001',
+          title: 'Synthetic viewer meeting',
+          status: 'live',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          endedAt: null,
+        },
+        segments: [{ id: 'segment-1', speaker: null, startMs: 0, text: 'Synthetic viewer content' }],
+        translations: [],
+        summary: null,
+        grantToken: 'a'.repeat(43),
+        grantExpiresAt: '2099-01-01T00:00:00.000Z',
+      },
+    });
+  });
+  await page.route('**/v1/viewer/**/stream', (route) =>
+    route.fulfill({
+      status: 200,
+      headers: {
+        'access-control-allow-origin': '*',
+        'access-control-allow-headers': 'authorization, accept',
+        'access-control-allow-methods': 'GET, OPTIONS',
+        'content-type': 'text/event-stream',
+      },
+      body: '',
+    }),
+  );
+  await page.goto('/m/abcdefghijklmnop');
+  await page.getByLabel('Mã truy cập riêng').fill('123456');
+  await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+  await expect(page.getByRole('status')).toHaveText('Không thể tải cuộc họp. Vui lòng thử lại sau.');
+  await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+  await expect(page.getByText('Synthetic viewer content')).toBeVisible();
+});
+
 test.describe('Landing', () => {
   const runtimeErrors = new WeakMap<object, string[]>();
 

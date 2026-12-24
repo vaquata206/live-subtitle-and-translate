@@ -59,6 +59,8 @@ Quản lý cấu hình phát triển trong `.env.local` ở gốc (không commit
 
 Web và realtime dùng chung `DATABASE_URL` pooled; `DATABASE_URL_UNPOOLED` phải trỏ đúng cùng database qua direct endpoint. Nếu terminal đã chọn `DATABASE_URL` khác, loader không tự ghép URL direct từ file; đặt cả hai biến trong terminal nếu cần URL direct. Biến `PORT` được truyền trực tiếp khi triển khai; không dùng `PORT` trong file root cho realtime để tránh ảnh hưởng Next.js.
 
+Migration chạy trong integration/E2E chỉ áp dụng cho database test. Trước khi dùng viewer, cần áp dụng migration hiện tại cho database ứng dụng bằng `corepack pnpm --filter @lst/db db:migrate` sau khi xác nhận đúng database và kế hoạch sao lưu.
+
 Các biến web được nạp là `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `AUTH_GOOGLE_EXTENSION_ID`, `AUTH_ROLE_ID_READ_ENABLED`, `APP_DASHBOARD_V1_ENABLED`, `APP_MEETINGS_V1_ENABLED`, `NEXT_PUBLIC_APP_URL` và `NEXT_PUBLIC_REALTIME_URL`.
 
 `NEXT_PUBLIC_*` và `VITE_*` không phải secret. Phải build lại web hoặc extension tương ứng sau khi đổi biến public. Turbo tính cache build theo file runtime và các biến public truyền từ terminal. Cờ `AUTH_ROLE_ID_READ_ENABLED` dùng chung cho web/realtime; chỉ bật sau khi hoàn tất [các điều kiện rollout](docs/v1/decisions.md#rollout-usersrole_id).

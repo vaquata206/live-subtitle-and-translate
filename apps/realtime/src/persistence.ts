@@ -19,6 +19,9 @@ const {
   deviceRefreshTokens,
   deviceTokens,
   roles,
+  viewerGrants,
+  viewerEvents,
+  shareLifecycleEvents,
 } = schema;
 
 type Reader = Pick<ReturnType<typeof createDb>, 'select'>;
@@ -338,6 +341,25 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           }
           // Identity, content and sequence commit together under the same meeting lock.
           await tx.insert(publisherEventIdentities).values({ meetingId: session.meetingId, seq: event.seq, digest });
+          const replayPayload =
+            event.type === 'segment.final'
+              ? { type: 'segment', segment: event.segment }
+              : event.type === 'segment.translation'
+                ? { type: 'translation', id: event.id, lang: event.lang, text: event.text }
+                : event.type === 'summary.live'
+                  ? { type: 'summary', text: event.text, lang: event.lang }
+                  : event.type === 'meeting.end'
+                    ? { type: 'status', status: 'ended' }
+                    : null;
+          if (replayPayload) {
+            await tx.insert(viewerEvents).values({
+              meetingId: session.meetingId,
+              seq: event.seq,
+              event: replayPayload.type,
+              payload: replayPayload,
+              expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+            });
+          }
           await tx.update(meetings).set({ lastSeq: event.seq }).where(eq(meetings.id, session.meetingId));
           committedSeq = event.seq;
           lastSeq = event.seq;
@@ -347,6 +369,132 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
       });
       // Publish the in-memory acknowledgement position only after the transaction has committed.
       session.ackedSeq = committedSeq;
+    },
+
+    async validateViewerGrant(grantToken: string, meetingId: string): Promise<boolean> {
+      const [grant] = await db
+        .select({
+          meetingId: viewerGrants.meetingId,
+          shareVersion: viewerGrants.shareVersion,
+          expiresAt: viewerGrants.expiresAt,
+          revokedAt: viewerGrants.revokedAt,
+        })
+        .from(viewerGrants)
+        .where(eq(viewerGrants.tokenHash, hashToken(grantToken)))
+        .limit(1);
+      if (!grant || grant.meetingId !== meetingId || grant.revokedAt || grant.expiresAt.getTime() <= Date.now()) {
+        return false;
+      }
+      const [meeting] = await db
+        .select({ id: meetings.id, ownerId: meetings.ownerId, status: meetings.status })
+        .from(meetings)
+        .where(eq(meetings.id, meetingId))
+        .limit(1);
+      if (!meeting || meeting.status !== 'live') return false;
+      const [share] = await db
+        .select({
+          enabled: meetingShares.enabled,
+          status: meetingShares.status,
+          version: meetingShares.version,
+          expiresAt: meetingShares.expiresAt,
+        })
+        .from(meetingShares)
+        .where(eq(meetingShares.meetingId, meetingId))
+        .limit(1);
+      if (
+        !share ||
+        !share.enabled ||
+        (share.status !== 'active' && share.status !== 'paused') ||
+        (share.expiresAt && share.expiresAt.getTime() <= Date.now()) ||
+        share.version !== grant.shareVersion
+      ) {
+        return false;
+      }
+      try {
+        await resolvePublishFeature(db, meeting.ownerId);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    async getViewerSnapshot(meetingId: string): Promise<unknown> {
+      const [meeting] = await db
+        .select({
+          id: meetings.id,
+          title: meetings.title,
+          status: meetings.status,
+          startedAt: meetings.startedAt,
+          endedAt: meetings.endedAt,
+        })
+        .from(meetings)
+        .where(eq(meetings.id, meetingId))
+        .limit(1);
+      if (!meeting || meeting.status !== 'live') return null;
+      const [share] = await db
+        .select({ status: meetingShares.status })
+        .from(meetingShares)
+        .where(eq(meetingShares.meetingId, meetingId))
+        .limit(1);
+      const [segmentRows, translationRows] = await Promise.all([
+        db
+          .select({
+            id: segments.id,
+            speaker: segments.speakerIdx,
+            startMs: segments.startMs,
+            endMs: segments.endMs,
+            text: segments.text,
+          })
+          .from(segments)
+          .where(eq(segments.meetingId, meetingId)),
+        db
+          .select({
+            segmentId: segmentTranslations.segmentId,
+            lang: segmentTranslations.lang,
+            text: segmentTranslations.text,
+          })
+          .from(segmentTranslations)
+          .where(eq(segmentTranslations.meetingId, meetingId)),
+      ]);
+      return {
+        meeting: {
+          id: meeting.id,
+          title: meeting.title,
+          status: meeting.status,
+          startedAt: meeting.startedAt.toISOString(),
+          endedAt: meeting.endedAt?.toISOString() ?? null,
+        },
+        shareStatus: share?.status ?? 'active',
+        segments: segmentRows,
+        translations: translationRows,
+      };
+    },
+
+    async getViewerReplay(meetingId: string, afterSeq: number) {
+      const now = new Date();
+      const rows = await db
+        .select({ seq: viewerEvents.seq, payload: viewerEvents.payload })
+        .from(viewerEvents)
+        .where(
+          and(eq(viewerEvents.meetingId, meetingId), gt(viewerEvents.seq, afterSeq), gt(viewerEvents.expiresAt, now)),
+        );
+      return rows.map((row) => ({ seq: row.seq, event: row.payload }));
+    },
+
+    async getViewerLifecycle(meetingId: string, afterRevision: number) {
+      const rows = await db
+        .select({
+          revision: shareLifecycleEvents.revision,
+          action: shareLifecycleEvents.action,
+          at: shareLifecycleEvents.at,
+        })
+        .from(shareLifecycleEvents)
+        .where(and(eq(shareLifecycleEvents.meetingId, meetingId), gt(shareLifecycleEvents.revision, afterRevision)));
+      return rows.map((row) => ({
+        revision: row.revision,
+        action: row.action,
+        at: row.at.getTime(),
+      }));
     },
   };
 }

@@ -36,6 +36,7 @@ import { POST as pauseShare } from '../../src/app/api/extension/share/pause/rout
 import { POST as resumeShare } from '../../src/app/api/extension/share/resume/route';
 import { POST as stopShare } from '../../src/app/api/extension/share/stop/route';
 import { PUT } from '../../src/app/api/meetings/[id]/share/route';
+import { POST as getPublicContent } from '../../src/app/api/public/meetings/[slug]/content/route';
 import { hashSharePin, verifySharePin } from '../../src/lib/shares/pin';
 
 function share(clientMeetingId: string) {
@@ -93,6 +94,39 @@ describe('sharing transactions (PostgreSQL)', () => {
     state.userId = randomUUID();
     state.quota = 10;
     await db.insert(schema.users).values({ id: state.userId, email: `${state.userId}@example.test` });
+  });
+
+  it('returns shared content and creates a viewer grant in PostgreSQL after PIN verification', async () => {
+    const createdResponse = await share('viewer-content');
+    expect(createdResponse.status).toBe(200);
+    const created = await createdResponse.json();
+    await db.insert(schema.segments).values({
+      meetingId: created.meetingId,
+      id: 'synthetic-segment',
+      seq: 1,
+      startMs: 0,
+      endMs: 1000,
+      text: 'Synthetic viewer content',
+    });
+
+    const response = await getPublicContent(
+      new NextRequest(`http://localhost/api/public/meetings/${created.slug}/content`, {
+        method: 'POST',
+        body: JSON.stringify({ pin: created.pin }),
+      }),
+      { params: Promise.resolve({ slug: created.slug }) },
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.meeting.id).toBe(created.meetingId);
+    expect(body.segments).toEqual([expect.objectContaining({ text: 'Synthetic viewer content' })]);
+    expect(body.grantToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const grants = await db
+      .select()
+      .from(schema.viewerGrants)
+      .where(eq(schema.viewerGrants.meetingId, created.meetingId));
+    expect(grants).toHaveLength(1);
+    expect(grants[0].tokenHash).not.toBe(body.grantToken);
   });
 
   it('serializes simultaneous creation, retries, and web/extension writers to one canonical PIN', async () => {

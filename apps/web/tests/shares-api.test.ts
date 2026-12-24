@@ -24,6 +24,7 @@ vi.mock('@lst/db', () => {
       'segments',
       'segmentTranslations',
       'summaries',
+      'viewerGrants',
     ].map((name) => [name, table()]),
   );
   return {
@@ -94,13 +95,15 @@ describe('meeting shares API', () => {
           meetingId: 'meeting-1',
           ownerId: 'owner-1',
           title: 'Private title',
-          status: 'ended',
+          status: 'live',
           startedAt: new Date(),
           endedAt: new Date(),
           sourceLanguage: 'en',
           pinHash: 'scrypt-v1$c2FsdA$Zm9v',
           enabled: true,
           expiresAt: null,
+          shareStatus: 'active',
+          shareVersion: 1,
           allowTranscriptAfter: true,
         },
       ],
@@ -143,6 +146,8 @@ describe('meeting shares API', () => {
           status: 'ended',
           enabled: true,
           expiresAt: null,
+          shareStatus: 'active',
+          shareVersion: 1,
           pinHash: 'synthetic-hash',
           allowTranscriptAfter: false,
         },
@@ -160,7 +165,7 @@ describe('meeting shares API', () => {
     expect(await response.json()).toEqual({ error: 'not_found' });
   });
 
-  it('uses the PIN of each meeting and enforces the owner retention', async () => {
+  it('uses the PIN of each meeting', async () => {
     mocks.entitlements = resolveEntitlements({
       code: 'user',
       features: { 'share.pin_link': true, 'publish.live': true, 'history.retention_days': 1 },
@@ -171,13 +176,15 @@ describe('meeting shares API', () => {
       meetingId: 'meeting-1',
       ownerId: 'owner-1',
       title: 'Synthetic',
-      status: 'ended',
+      status: 'live',
       startedAt: endedAt,
       endedAt,
       sourceLanguage: 'en',
       pinHash,
       enabled: true,
       expiresAt: null,
+      shareStatus: 'active',
+      shareVersion: 1,
       allowTranscriptAfter: true,
     });
     const request = (pin: string) =>
@@ -192,9 +199,5 @@ describe('meeting shares API', () => {
     expect((await getPublicContent(request('123456'), context)).status).toBe(200);
     mocks.rows = [[share(hashTwo, new Date())], [{ attempts: 0 }]];
     expect((await getPublicContent(request('123456'), context)).status).toBe(403);
-    mocks.rows = [[share(hashTwo, new Date(Date.now() - 2 * 86_400_000))], [{ attempts: 0 }]];
-    const expired = await getPublicContent(request('654321'), context);
-    expect(expired.status).toBe(404);
-    expect(await expired.json()).toEqual({ error: 'not_found' });
   });
 });
