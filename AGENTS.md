@@ -27,16 +27,16 @@ Nested `AGENTS.md` files (`apps/extension/`, `apps/web/`, `packages/entitlements
 
 ## Commands (run from repo root; package manager is pnpm via corepack)
 
-| Task                                 | Command                                                                                        |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| Install                              | `corepack pnpm install`                                                                        |
-| Dev infra (Postgres, Mailpit, MinIO) | `corepack pnpm infra:up`                                                                       |
-| All checks                           | `corepack pnpm turbo run lint typecheck test`                                                  |
-| Build everything                     | `corepack pnpm build`                                                                          |
-| One workspace                        | `corepack pnpm --filter @lst/<name> <script>` (e.g. `--filter @lst/extension test`)            |
-| DB migrations                        | `corepack pnpm --filter @lst/db db:generate` then `db:migrate`                                 |
-| Storybook                            | `corepack pnpm --filter @lst/ui storybook`                                                     |
-| Extension zip                        | `corepack pnpm --filter @lst/extension build && corepack pnpm --filter @lst/extension package` |
+| Task                        | Command                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------- |
+| Install                     | `corepack pnpm install`                                                                        |
+| Dev infra (Postgres, MinIO) | `corepack pnpm infra:up`                                                                       |
+| All checks                  | `corepack pnpm turbo run lint typecheck test`                                                  |
+| Build everything            | `corepack pnpm build`                                                                          |
+| One workspace               | `corepack pnpm --filter @lst/<name> <script>` (e.g. `--filter @lst/extension test`)            |
+| DB migrations               | `corepack pnpm --filter @lst/db db:generate` then `db:migrate`                                 |
+| Storybook                   | `corepack pnpm --filter @lst/ui storybook`                                                     |
+| Extension zip               | `corepack pnpm --filter @lst/extension build && corepack pnpm --filter @lst/extension package` |
 
 ## How to work (all agents)
 

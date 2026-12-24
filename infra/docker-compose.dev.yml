@@ -14,11 +14,6 @@ services:
       interval: 5s
       retries: 10
 
-  # Catches all outgoing email in development: UI at http://localhost:8025
-  mailpit:
-    image: axllent/mailpit:latest
-    ports: ['1025:1025', '8025:8025']
-
   # S3-compatible storage for exports/avatars: console at http://localhost:9001
   minio:
     image: minio/minio:latest

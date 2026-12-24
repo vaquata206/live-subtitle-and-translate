@@ -49,7 +49,10 @@ describe('centralized local environment', () => {
 
   it('loads web keys without exposing unrelated values', () => {
     directory = mkdtempSync(join(tmpdir(), 'lst-realtime-env-'));
-    writeFileSync(join(directory, '.env.local'), 'DATABASE_URL=app\nREDIS_URL=unused\nAUTH_GOOGLE_SECRET=private\n');
+    writeFileSync(
+      join(directory, '.env.local'),
+      'DATABASE_URL=app\nREDIS_URL=unused\nSMTP_URL=unused\nAUTH_GOOGLE_SECRET=private\n',
+    );
     expect(runLoader('web')).toEqual({ DATABASE_URL: 'app', AUTH_GOOGLE_SECRET: 'private' });
   });
 

@@ -7,7 +7,6 @@
     "DATABASE_URL_UNPOOLED",
     "AUTH_*",
     "APP_*",
-    "SMTP_URL",
     "HOST",
     "PORT",
     "REALTIME_PORT",

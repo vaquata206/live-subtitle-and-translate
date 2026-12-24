@@ -36,7 +36,7 @@ $env:PATH = "$env:USERPROFILE\.corepack-shims;$env:PATH"
 pnpm install
 Copy-Item .env.example .env.local  # sửa giá trị nếu cần
 Copy-Item .env.test.example .env.test.local # chỉ cần cho integration/E2E test
-pnpm infra:up                      # Postgres, Mailpit (http://localhost:8025), MinIO
+pnpm infra:up                      # Postgres, MinIO
 pnpm --filter @lst/db db:migrate   # tạo bảng + đồng bộ danh mục tính năng + gói Free
 pnpm dev                           # chạy song song web (:3000), realtime (:4000), extension (watch)
 ```
@@ -45,15 +45,15 @@ pnpm dev                           # chạy song song web (:3000), realtime (:40
 
 Quản lý cấu hình phát triển trong `.env.local` ở gốc (không commit); cấu hình test nằm riêng trong `.env.test.local`. Giá trị đã đặt trong môi trường terminal luôn được ưu tiên. Khởi động lại service sau khi sửa file. Các lệnh `start` khi triển khai không nạp file local: hệ thống triển khai phải cấp biến môi trường trực tiếp.
 
-| Thành phần                   | File local / cách nạp                     | Biến chính                                                                                                        |
-| ---------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Web (`dev`, `build`)         | `.env.local` gốc qua loader               | `DATABASE_URL`, các biến web được liệt kê bên dưới, `SMTP_URL`, `LOG_LEVEL`, `DEEPGRAM_API_KEY`, `OPENAI_API_KEY` |
-| Realtime (`dev`)             | `.env.local` gốc qua loader               | `DATABASE_URL`, `AUTH_ROLE_ID_READ_ENABLED`, `HOST`, `REALTIME_PORT` (ánh xạ thành `PORT`), `LOG_LEVEL`           |
-| Migration (`db:migrate`)     | `.env.local` gốc qua loader               | `DATABASE_URL_UNPOOLED`; dùng `DATABASE_URL` nếu chưa đặt URL direct                                              |
-| Drizzle Studio (`db:studio`) | `.env.local` gốc qua loader               | `DATABASE_URL`                                                                                                    |
-| Extension (`dev`, `build`)   | Vite đọc `.env.local` gốc                 | `VITE_WEB_APP_URL` (public, nhúng lúc build)                                                                      |
-| Integration / app E2E Neon   | `.env.test.local` gốc qua script `:neon`  | `DB_TEST_PROVIDER`, `NEON_TEST_DATABASE_URL`, `NEON_TEST_BRANCH_ID`, `NEON_PRODUCTION_BRANCH_ID`                  |
-| Integration / app E2E local  | `.env.test.local` gốc qua script `:local` | `DB_TEST_ADMIN_URL`, tùy chọn `DB_TEST_PROVIDER=local`                                                            |
+| Thành phần                   | File local / cách nạp                     | Biến chính                                                                                              |
+| ---------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Web (`dev`, `build`)         | `.env.local` gốc qua loader               | `DATABASE_URL`, các biến web được liệt kê bên dưới, `LOG_LEVEL`, `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`   |
+| Realtime (`dev`)             | `.env.local` gốc qua loader               | `DATABASE_URL`, `AUTH_ROLE_ID_READ_ENABLED`, `HOST`, `REALTIME_PORT` (ánh xạ thành `PORT`), `LOG_LEVEL` |
+| Migration (`db:migrate`)     | `.env.local` gốc qua loader               | `DATABASE_URL_UNPOOLED`; dùng `DATABASE_URL` nếu chưa đặt URL direct                                    |
+| Drizzle Studio (`db:studio`) | `.env.local` gốc qua loader               | `DATABASE_URL`                                                                                          |
+| Extension (`dev`, `build`)   | Vite đọc `.env.local` gốc                 | `VITE_WEB_APP_URL` (public, nhúng lúc build)                                                            |
+| Integration / app E2E Neon   | `.env.test.local` gốc qua script `:neon`  | `DB_TEST_PROVIDER`, `NEON_TEST_DATABASE_URL`, `NEON_TEST_BRANCH_ID`, `NEON_PRODUCTION_BRANCH_ID`        |
+| Integration / app E2E local  | `.env.test.local` gốc qua script `:local` | `DB_TEST_ADMIN_URL`, tùy chọn `DB_TEST_PROVIDER=local`                                                  |
 
 Web và realtime dùng chung `DATABASE_URL` pooled; `DATABASE_URL_UNPOOLED` phải trỏ đúng cùng database qua direct endpoint. Nếu terminal đã chọn `DATABASE_URL` khác, loader không tự ghép URL direct từ file; đặt cả hai biến trong terminal nếu cần URL direct. Biến `PORT` được truyền trực tiếp khi triển khai; không dùng `PORT` trong file root cho realtime để tránh ảnh hưởng Next.js.
 
