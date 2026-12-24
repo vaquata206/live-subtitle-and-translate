@@ -31,7 +31,14 @@ function database() {
       startedAt: new Date('2026-01-01T00:00:00.000Z'),
       endedAt: null,
     },
-    share: { enabled: true, expiresAt: null as Date | null, status: 'active' as 'active' | 'paused', revision: 1 },
+    share: {
+      enabled: true,
+      expiresAt: null as Date | null,
+      status: 'active' as 'active' | 'paused',
+      revision: 1,
+      version: 1,
+    },
+    grant: { meetingId, shareVersion: 1, expiresAt: new Date(Date.now() + 60_000), revokedAt: null as Date | null },
     user: { role: 'user', roleId: 'role-id' } as { role: 'user' | 'admin'; roleId: string | null },
     role: { key: 'user' } as { key: string } | null,
     subscription: { code: 'pro', planId: 'plan' } as { code: string; planId: string } | null,
@@ -42,6 +49,8 @@ function database() {
     overrides: [] as Array<{ feature: string; value: boolean; expiresAt: Date | null }>,
     identities: new Map<number, string>(),
     speakerRows: [] as Array<{ index: number; name: string }>,
+    replayRows: [] as Array<{ seq: number; payload: unknown }>,
+    lifecycleRows: [] as Array<{ revision: number; action: 'paused' | 'resumed'; at: Date; afterSeq: number }>,
     viewerPayloads: [] as unknown[],
     failTable: undefined as unknown,
   };
@@ -60,6 +69,7 @@ function database() {
             : [];
         if (table === schema.meetings) return state.meeting ? [state.meeting] : [];
         if (table === schema.meetingShares) return state.share ? [state.share] : [];
+        if (table === schema.viewerGrants) return state.grant ? [state.grant] : [];
         if (table === schema.users) return state.user ? [state.user] : [];
         if (table === schema.roles) return state.role ? [state.role] : [];
         if (table === schema.subscriptions) return state.subscription ? [state.subscription] : [];
@@ -69,6 +79,8 @@ function database() {
           return Array.from(state.identities.values(), (digest) => ({ digest }));
         if (table === schema.segments || table === schema.segmentTranslations) return [];
         if (table === schema.speakers) return state.speakerRows;
+        if (table === schema.viewerEvents) return state.replayRows;
+        if (table === schema.shareLifecycleEvents) return state.lifecycleRows;
         throw new Error('unexpected table');
       };
       const query = {
@@ -140,6 +152,52 @@ function render(expression: unknown) {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('database publishing authorization', () => {
+  it('preserves sequence boundaries for replayed captions and lifecycle events', async () => {
+    const { db, state } = database();
+    state.replayRows = [{ seq: 5, payload: { type: 'segment', segment: { id: 'synthetic' } } }];
+    state.lifecycleRows = [{ revision: 2, action: 'paused', at: new Date(123), afterSeq: 5 }];
+    const deps = createRealtimeDeps(db);
+    expect(await deps.getViewerReplay!(meetingId, 0)).toEqual([
+      { seq: 5, event: { type: 'segment', seq: 5, segment: { id: 'synthetic' } } },
+    ]);
+    expect(await deps.getViewerLifecycle!(meetingId, 0)).toEqual([
+      { revision: 2, action: 'paused', at: 123, afterSeq: 5 },
+    ]);
+  });
+
+  it('only authorizes terminal status for an ended meeting when the grant, share and entitlements remain valid', async () => {
+    const { db, state } = database();
+    const deps = createRealtimeDeps(db);
+    state.meeting.status = 'ended';
+    expect(await deps.validateViewerGrant!('synthetic', meetingId)).toBe(false);
+    expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(true);
+    state.grant.revokedAt = new Date();
+    expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(false);
+    state.grant.revokedAt = null;
+    state.grant.expiresAt = new Date(0);
+    expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(false);
+    state.grant.expiresAt = new Date(Date.now() + 60_000);
+    state.grant.meetingId = 'another-meeting';
+    expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(false);
+    state.grant.meetingId = meetingId;
+    state.share.version = 2;
+    expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(false);
+    state.share.version = 1;
+    state.share.enabled = false;
+    expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(false);
+    state.share.enabled = true;
+    state.share.expiresAt = new Date(0);
+    expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(false);
+    state.share.expiresAt = null;
+    state.features = [];
+    expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(false);
+    state.failTable = schema.users;
+    await expect(deps.validateViewerEnd!('synthetic', meetingId)).rejects.toThrow();
+    state.failTable = undefined;
+    state.meeting.status = 'live';
+    expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(false);
+  });
+
   it('includes scoped speaker names in snapshots and records name changes for replay', async () => {
     const { db, state } = database();
     state.speakerRows = [{ index: 0, name: 'Synthetic speaker' }];

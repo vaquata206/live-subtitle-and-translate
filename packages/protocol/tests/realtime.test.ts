@@ -114,6 +114,16 @@ describe('server and viewer messages', () => {
     expect(ViewerEvent.safeParse({ ...snapshot, speakers: { 0: 42 } }).success).toBe(false);
   });
 
+  it('preserves optional sequence boundaries while accepting legacy viewer events', () => {
+    const segment = { id: 's1', speaker: 0, text: 'Synthetic', start: 0, end: 1 };
+    expect(ViewerEvent.parse({ type: 'segment', segment, seq: 4 })).toMatchObject({ seq: 4 });
+    expect(ViewerEvent.safeParse({ type: 'segment', segment }).success).toBe(true);
+    const lifecycle = { type: 'share.lifecycle', action: 'paused', revision: 2, at: 1730000000000 };
+    expect(ViewerEvent.parse({ ...lifecycle, afterSeq: 4 })).toMatchObject({ afterSeq: 4 });
+    expect(ViewerEvent.safeParse(lifecycle).success).toBe(true);
+    expect(ViewerEvent.safeParse({ ...lifecycle, afterSeq: -1 }).success).toBe(false);
+  });
+
   it.each(['paused', 'resumed'])('requires a valid revision and time for a %s lifecycle event', (action) => {
     const event = { type: 'share.lifecycle', action, revision: 2, at: 1730000000000 };
     expect(ViewerEvent.safeParse(event).success).toBe(true);

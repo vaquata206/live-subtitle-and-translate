@@ -201,6 +201,7 @@ export const ViewerEvent = z.discriminatedUnion('type', [
       z.object({
         id: segmentId,
         speaker: z.number().int().nullable(),
+        seq: seq.optional(),
         startMs: z.number().int().nonnegative(),
         endMs: z.number().int().nonnegative(),
         text: z.string(),
@@ -208,7 +209,7 @@ export const ViewerEvent = z.discriminatedUnion('type', [
     ),
     translations: z.array(z.object({ segmentId: segmentId, lang: langCode, text: z.string() })),
   }),
-  z.object({ type: z.literal('segment'), segment: SegmentFinalEvent.shape.segment }),
+  z.object({ type: z.literal('segment'), seq: seq.optional(), segment: SegmentFinalEvent.shape.segment }),
   z.object({ type: z.literal('translation'), id: segmentId, lang: langCode, text: z.string() }),
   z.object({ type: z.literal('interim'), speaker: z.number().int().nullable(), text: z.string() }),
   z.object({ type: z.literal('speakers'), names: z.record(z.string(), z.string()) }),
@@ -219,6 +220,7 @@ export const ViewerEvent = z.discriminatedUnion('type', [
     action: z.enum(['paused', 'resumed']),
     revision: z.number().int().positive(),
     at: z.number().int().positive(),
+    afterSeq: seq.optional(),
   }),
   z.object({ type: z.literal('viewers'), count: z.number().int().nonnegative() }),
 ]);

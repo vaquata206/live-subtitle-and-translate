@@ -3,27 +3,115 @@
 import { formatClock } from '@lst/core/transcript/export';
 import { speakerLabel } from '@lst/core/transcript/session';
 import { ViewerEvent } from '@lst/protocol';
-import { Badge, Button, Input, Label, TranscriptSegment } from '@lst/ui';
-import { ArrowDown, AudioLines, Captions, Clock3, LockKeyhole, Radio, RefreshCw, ShieldCheck } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Badge, Button, Input, Label, ResponsiveSplit, TranscriptSegment } from '@lst/ui';
+import {
+  ArrowDown,
+  AudioLines,
+  CalendarCheck,
+  Captions,
+  CircleAlert,
+  LoaderCircle,
+  LockKeyhole,
+  Radio,
+  RefreshCw,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
+import Link from 'next/link';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
 interface SharedContent {
   meeting: { id: string; title: string; status: 'live' | 'ended'; startedAt: string; endedAt: string | null };
   shareStatus?: 'active' | 'paused';
+  hostName?: string | null;
   speakers?: Record<string, string>;
-  segments: Array<{ id: string; speaker: number | null; startMs: number; text: string }>;
+  segments: Array<{ id: string; seq?: number; speaker: number | null; startMs: number; text: string }>;
   translations: Array<{ segmentId: string; lang: string; text: string }>;
   summary: { liveText?: string | null; minutes?: { title: string; summary: string } | null } | null;
   grantToken: string;
   grantExpiresAt: string;
 }
 
+type LifecycleEvent = { action: 'paused' | 'resumed'; revision: number; at: number; afterSeq?: number };
+
+async function isMeetingEnded(slug: string, signal?: AbortSignal) {
+  const response = await fetch(`/api/public/meetings/${encodeURIComponent(slug)}/status`, {
+    cache: 'no-store',
+    signal,
+  });
+  if (response.status === 410) return true;
+  if (response.status === 204) return false;
+  throw new Error('Không thể kiểm tra trạng thái cuộc họp. Vui lòng thử lại.');
+}
+
+function buildTimeline(segments: SharedContent['segments'], lifecycle: LifecycleEvent[], meetingStart: string) {
+  const startedAt = Date.parse(meetingStart);
+  const sequenced = segments.filter((segment) => segment.seq !== undefined).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const unsequenced = segments.filter((segment) => segment.seq === undefined).sort((a, b) => a.startMs - b.startMs);
+  const orderedSegments: SharedContent['segments'] = [];
+  let sequencedIndex = 0;
+  let unsequencedIndex = 0;
+  // Keep durable ordering while placing legacy segments by their timestamps.
+  while (sequencedIndex < sequenced.length || unsequencedIndex < unsequenced.length) {
+    const known = sequenced[sequencedIndex];
+    const legacy = unsequenced[unsequencedIndex];
+    if (known && (!legacy || known.startMs <= legacy.startMs)) {
+      orderedSegments.push(known);
+      sequencedIndex++;
+    } else if (legacy) {
+      orderedSegments.push(legacy);
+      unsequencedIndex++;
+    }
+  }
+  const timeline = [
+    ...orderedSegments.map((segment, index) => ({ type: 'segment' as const, order: index * 2 + 1, segment })),
+    ...lifecycle.map((event) => {
+      let boundary = -1;
+      const afterSeq = event.afterSeq;
+      if (afterSeq !== undefined) {
+        boundary = orderedSegments.findIndex((segment) => segment.seq !== undefined && segment.seq > afterSeq);
+        if (boundary < 0) {
+          for (let index = orderedSegments.length - 1; index >= 0; index--) {
+            const seq = orderedSegments[index]?.seq;
+            if (seq !== undefined && seq <= afterSeq) {
+              boundary = index + 1;
+              while (
+                boundary < orderedSegments.length &&
+                orderedSegments[boundary]?.seq === undefined &&
+                startedAt + (orderedSegments[boundary]?.startMs ?? 0) <= event.at
+              ) {
+                boundary++;
+              }
+              break;
+            }
+          }
+        }
+      }
+      if (boundary < 0) {
+        boundary = orderedSegments.findIndex((segment) => startedAt + segment.startMs > event.at);
+        if (boundary < 0) boundary = orderedSegments.length;
+      }
+      return { type: 'lifecycle' as const, order: boundary * 2, event };
+    }),
+  ];
+  return timeline.sort(
+    (a, b) =>
+      a.order - b.order || (a.type === 'lifecycle' && b.type === 'lifecycle' ? a.event.revision - b.event.revision : 0),
+  );
+}
+
 export function SharedMeeting({ slug }: { slug: string }) {
   const [pin, setPin] = useState('');
+  const [access, setAccess] = useState<'checking' | 'available' | 'ended' | 'error'>('checking');
+  const [statusAttempt, setStatusAttempt] = useState(0);
   const [content, setContent] = useState<SharedContent | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [lifecycle, setLifecycle] = useState<string[]>([]);
+  const [lifecycle, setLifecycle] = useState<LifecycleEvent[]>([]);
+  const [viewers, setViewers] = useState<number | null>(null);
+  const [search, setSearch] = useState('');
+  const [speakerFilter, setSpeakerFilter] = useState('all');
+  const [viewMode, setViewMode] = useState<'bilingual' | 'original' | 'translation'>('bilingual');
   const [streamStatus, setStreamStatus] = useState<'connecting' | 'live' | 'paused' | 'ended' | 'disconnected'>(
     'connecting',
   );
@@ -34,10 +122,30 @@ export function SharedMeeting({ slug }: { slug: string }) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const grantToken = content?.grantToken;
   const meetingId = content?.meeting.id;
+  const segments = content?.segments;
+  const meetingStart = content?.meeting.startedAt;
+  const timeline = useMemo(
+    () => (segments && meetingStart ? buildTimeline(segments, lifecycle, meetingStart) : []),
+    [segments, lifecycle, meetingStart],
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        setAccess('checking');
+        const ended = await isMeetingEnded(slug, controller.signal);
+        if (!controller.signal.aborted) setAccess(ended ? 'ended' : 'available');
+      } catch {
+        if (!controller.signal.aborted) setAccess('error');
+      }
+    })();
+    return () => controller.abort();
+  }, [slug, statusAttempt]);
+
   useEffect(() => {
     const transcript = transcriptRef.current;
     if (transcript && followingRef.current) transcript.scrollTop = transcript.scrollHeight;
-  }, [content?.segments, content?.translations]);
+  }, [content?.segments, content?.translations, lifecycle, search, speakerFilter, viewMode]);
 
   useEffect(() => {
     if (!grantToken || !meetingId) return;
@@ -99,14 +207,22 @@ export function SharedMeeting({ slug }: { slug: string }) {
               setStreamStatus(ended ? 'ended' : active ? 'live' : 'paused');
               if (!active) clearSpeaking();
             } else if (payload.type === 'segment') {
-              const segment = { ...payload.segment, startMs: Math.round(payload.segment.start * 1000) };
+              const segment = {
+                ...payload.segment,
+                seq: payload.seq,
+                startMs: Math.round(payload.segment.start * 1000),
+              };
               setContent((current) =>
                 current
                   ? {
                       ...current,
-                      segments: [...current.segments.filter((item) => item.id !== segment.id), segment].sort(
-                        (a, b) => a.startMs - b.startMs,
-                      ),
+                      segments: [
+                        ...current.segments.filter((item) => item.id !== segment.id),
+                        {
+                          ...segment,
+                          seq: segment.seq ?? current.segments.find((item) => item.id === segment.id)?.seq,
+                        },
+                      ].sort((a, b) => a.startMs - b.startMs),
                     }
                   : current,
               );
@@ -148,29 +264,33 @@ export function SharedMeeting({ slug }: { slug: string }) {
                 speakingTimer = setTimeout(clearSpeaking, 3_000);
               }
             } else if (payload.type === 'share.lifecycle') {
-              const action = payload.action === 'paused' ? 'Chia sẻ đã tạm dừng' : 'Chia sẻ đã tiếp tục';
-              setLifecycle((items) => [...items, action]);
+              setLifecycle((items) =>
+                items.some((item) => item.revision === payload.revision) ? items : [...items, payload],
+              );
               active = payload.action === 'resumed' && !ended;
-              setStreamStatus(payload.action === 'paused' ? 'paused' : 'live');
+              if (!ended) setStreamStatus(payload.action === 'paused' ? 'paused' : 'live');
               if (payload.action === 'paused') clearSpeaking();
             } else if (payload.type === 'status') {
               ended = payload.status === 'ended';
               active = payload.status === 'live';
               setStreamStatus(payload.status === 'ended' ? 'ended' : payload.status === 'paused' ? 'paused' : 'live');
               if (payload.status !== 'live') clearSpeaking();
-              if (payload.status === 'ended') setLifecycle((items) => [...items, 'Cuộc họp đã kết thúc']);
+            } else if (payload.type === 'viewers') {
+              setViewers(payload.count);
             }
           }
         }
         if (!controller.signal.aborted) {
           clearSpeaking();
+          setViewers(null);
           setStreamStatus(ended ? 'ended' : 'disconnected');
         }
       } catch {
         if (!controller.signal.aborted) {
           clearSpeaking();
-          setStreamStatus('disconnected');
-          setError('Không thể kết nối luồng cuộc họp. Hãy thử kết nối lại.');
+          setViewers(null);
+          setStreamStatus(ended ? 'ended' : 'disconnected');
+          if (!ended) setError('Không thể kết nối luồng cuộc họp. Hãy thử kết nối lại.');
         }
       }
     }
@@ -192,6 +312,10 @@ export function SharedMeeting({ slug }: { slug: string }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin }),
       });
+      if (response.status === 404 && (await isMeetingEnded(slug))) {
+        setAccess('ended');
+        return;
+      }
       if (!response.ok)
         throw new Error(
           response.status === 429
@@ -212,6 +336,96 @@ export function SharedMeeting({ slug }: { slug: string }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (access !== 'available') {
+    const StatusIcon = access === 'checking' ? LoaderCircle : access === 'ended' ? CalendarCheck : CircleAlert;
+    return (
+      <main className="flex min-h-screen flex-col bg-background">
+        <header className="mx-auto w-full max-w-6xl px-5 py-6 sm:px-8">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-3 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
+          >
+            <span className="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+              <AudioLines aria-hidden="true" />
+            </span>
+            <span className="text-sm font-semibold">Live Subtitles</span>
+          </Link>
+        </header>
+
+        <section className="mx-auto grid w-full max-w-6xl flex-1 items-center gap-10 px-5 pb-16 sm:px-8 lg:grid-cols-2 lg:gap-16">
+          <div className="max-w-xl py-4">
+            <Badge variant="secondary">Liên kết xem cuộc họp</Badge>
+            <div role={access === 'checking' ? 'status' : undefined}>
+              <h1 className="mt-5 text-3xl font-semibold leading-tight sm:text-4xl">
+                {access === 'checking'
+                  ? 'Đang kiểm tra cuộc họp…'
+                  : access === 'ended'
+                    ? 'Cuộc họp đã kết thúc'
+                    : 'Không thể kiểm tra cuộc họp'}
+              </h1>
+              <p
+                role={access === 'error' ? 'alert' : undefined}
+                className="mt-4 max-w-md text-base leading-relaxed text-muted-foreground"
+              >
+                {access === 'checking'
+                  ? 'Vui lòng đợi trong giây lát. Chúng tôi đang kiểm tra liên kết của bạn.'
+                  : access === 'ended'
+                    ? 'Phiên chia sẻ trực tiếp đã khép lại, nên nội dung không còn khả dụng qua liên kết này.'
+                    : 'Không thể kiểm tra liên kết lúc này. Hãy thử lại sau ít phút.'}
+              </p>
+            </div>
+            {access === 'ended' ? (
+              <>
+                <Button asChild size="lg" className="mt-7">
+                  <Link href="/">Về trang chủ</Link>
+                </Button>
+                <p className="mt-8 max-w-md border-t pt-5 text-sm leading-relaxed text-muted-foreground">
+                  Cần trợ giúp? Hãy liên hệ người tổ chức cuộc họp.
+                </p>
+              </>
+            ) : access === 'error' ? (
+              <Button size="lg" className="mt-7" onClick={() => setStatusAttempt((attempt) => attempt + 1)}>
+                <RefreshCw data-icon="inline-start" /> Thử lại
+              </Button>
+            ) : null}
+          </div>
+
+          <div
+            aria-hidden="true"
+            className="relative flex min-h-64 items-center justify-center overflow-hidden rounded-3xl bg-secondary p-8 sm:min-h-80 sm:p-12"
+          >
+            <svg viewBox="0 0 360 240" fill="none" className="w-full max-w-sm">
+              <rect x="22" y="24" width="298" height="186" rx="20" fill="var(--card)" />
+              <path d="M22 76h298" stroke="var(--border)" strokeWidth="2" />
+              <circle cx="51" cy="50" r="13" fill="var(--secondary)" />
+              <path d="M46 50h10m-5-5v10" stroke="var(--primary)" strokeWidth="2" strokeLinecap="round" />
+              <path d="M78 45h86m-86 10h52" stroke="var(--border)" strokeWidth="6" strokeLinecap="round" />
+              <circle cx="57" cy="110" r="12" fill="var(--secondary)" />
+              <path
+                d="M81 105h161m-161 15h117"
+                stroke="var(--foreground)"
+                strokeOpacity=".2"
+                strokeWidth="7"
+                strokeLinecap="round"
+              />
+              <path
+                d="M81 142h139m-139 15h90"
+                stroke="var(--primary)"
+                strokeOpacity=".45"
+                strokeWidth="7"
+                strokeLinecap="round"
+              />
+              <path d="M49 182h161" stroke="var(--border)" strokeWidth="5" strokeLinecap="round" />
+            </svg>
+            <span className="absolute bottom-8 right-8 flex size-16 items-center justify-center rounded-2xl border-4 border-secondary bg-primary text-primary-foreground sm:bottom-12 sm:right-12">
+              <StatusIcon className={access === 'checking' ? 'motion-safe:animate-spin' : undefined} />
+            </span>
+          </div>
+        </section>
+      </main>
+    );
   }
 
   if (!content) {
@@ -271,6 +485,25 @@ export function SharedMeeting({ slug }: { slug: string }) {
     speaker === null
       ? 'Người nói chưa xác định'
       : content.speakers?.[speaker]?.trim() || speakerLabel({ speakerNames: {} }, speaker);
+  const speakerIndexes = Array.from(
+    new Set([
+      ...content.segments.flatMap((segment) => (segment.speaker === null ? [] : [segment.speaker])),
+      ...(speakingSpeaker === null ? [] : [speakingSpeaker]),
+      ...Object.keys(content.speakers ?? {})
+        .map(Number)
+        .filter((index) => Number.isInteger(index) && index >= 0 && index <= 99),
+    ]),
+  ).sort((a, b) => a - b);
+  const query = search.trim().toLocaleLowerCase('vi');
+  const filteredSegments = content.segments.filter((segment) => {
+    if (speakerFilter !== 'all' && String(segment.speaker) !== speakerFilter) return false;
+    const translation = translations.get(segment.id);
+    return !query || `${segment.text} ${translation?.text ?? ''}`.toLocaleLowerCase('vi').includes(query);
+  });
+  const visibleSegmentIds = new Set(filteredSegments.map((segment) => segment.id));
+  const visibleTimeline = timeline.filter(
+    (item) => item.type === 'lifecycle' || visibleSegmentIds.has(item.segment.id),
+  );
   const statusText = {
     connecting: 'Đang kết nối…',
     live: 'Đang nhận nội dung trực tiếp',
@@ -317,113 +550,210 @@ export function SharedMeeting({ slug }: { slug: string }) {
           {error}
         </p>
       ) : null}
-      <div className="mx-auto grid w-full max-w-7xl flex-1 items-start gap-5 px-5 py-5 sm:px-8 lg:grid-cols-[minmax(0,2fr)_minmax(17rem,1fr)]">
-        <section
-          aria-labelledby="transcript-title"
-          className="flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-card"
-        >
-          <div className="flex items-center gap-3 border-b px-5 py-4">
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
-              <Captions aria-hidden="true" className="size-5" />
-            </span>
-            <div>
-              <h2 id="transcript-title" className="font-semibold">
-                Nội dung cuộc trò chuyện
-              </h2>
-              <p className="text-xs text-muted-foreground">Phụ đề và bản dịch đã xác nhận</p>
-            </div>
-          </div>
-          <div
-            ref={transcriptRef}
-            role="region"
-            aria-label="Nội dung phụ đề"
-            className="min-h-72 max-h-[65vh] overflow-y-auto px-5 py-3 focus-visible:outline-2 focus-visible:outline-ring"
-            onScroll={(event) => {
-              const element = event.currentTarget;
-              const isFollowing = element.scrollHeight - element.scrollTop - element.clientHeight <= 48;
-              followingRef.current = isFollowing;
-              setFollowing(isFollowing);
-            }}
-          >
-            <div className="sticky top-0 flex justify-end">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  followingRef.current = true;
-                  setFollowing(true);
-                  if (transcriptRef.current) transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
+      <div className="mx-auto w-full max-w-7xl flex-1 px-5 py-5 sm:px-8">
+        <ResponsiveSplit
+          handleLabel="Điều chỉnh kích thước hai phần"
+          primary={
+            <section
+              aria-labelledby="transcript-title"
+              className="flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-card"
+            >
+              <div className="flex items-center gap-3 border-b px-5 py-4">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
+                  <Captions aria-hidden="true" className="size-5" />
+                </span>
+                <div>
+                  <h2 id="transcript-title" className="font-semibold">
+                    Nội dung cuộc trò chuyện
+                  </h2>
+                  <p className="text-xs text-muted-foreground">Phụ đề và bản dịch đã xác nhận</p>
+                </div>
+              </div>
+              <div className="grid gap-3 border-b px-5 py-4 sm:grid-cols-2 xl:grid-cols-3">
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <Label htmlFor="viewer-search">Tìm nội dung</Label>
+                  <Input
+                    id="viewer-search"
+                    type="search"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Tìm trong phụ đề"
+                  />
+                </div>
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <Label htmlFor="viewer-speaker">Người nói</Label>
+                  <select
+                    id="viewer-speaker"
+                    value={speakerFilter}
+                    onChange={(event) => setSpeakerFilter(event.target.value)}
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  >
+                    <option value="all">Tất cả người nói</option>
+                    {speakerIndexes.map((speaker) => (
+                      <option value={speaker} key={speaker}>
+                        {nameFor(speaker)}
+                      </option>
+                    ))}
+                    {content.segments.some((segment) => segment.speaker === null) ? (
+                      <option value="null">Người nói chưa xác định</option>
+                    ) : null}
+                  </select>
+                </div>
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <Label htmlFor="viewer-mode">Chế độ xem</Label>
+                  <select
+                    id="viewer-mode"
+                    value={viewMode}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      if (value === 'bilingual' || value === 'original' || value === 'translation') setViewMode(value);
+                    }}
+                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  >
+                    <option value="bilingual">Song ngữ</option>
+                    <option value="original">Bản gốc</option>
+                    <option value="translation">Bản dịch</option>
+                  </select>
+                </div>
+              </div>
+              {viewMode === 'translation' ? (
+                <p className="px-5 pt-2 text-xs text-muted-foreground">Hiển thị bản gốc nếu chưa có bản dịch.</p>
+              ) : null}
+              <div
+                ref={transcriptRef}
+                role="region"
+                aria-label="Nội dung phụ đề"
+                className="min-h-72 max-h-[65vh] overflow-y-auto px-5 py-3 focus-visible:outline-2 focus-visible:outline-ring"
+                onScroll={(event) => {
+                  const element = event.currentTarget;
+                  const isFollowing = element.scrollHeight - element.scrollTop - element.clientHeight <= 48;
+                  followingRef.current = isFollowing;
+                  setFollowing(isFollowing);
                 }}
               >
-                <ArrowDown data-icon="inline-start" /> {following ? 'Đang theo dõi' : 'Đến mới nhất'}
-              </Button>
-            </div>
-            {content.segments.length ? (
-              <ol className="flex flex-col">
-                {content.segments.map((segment) => {
-                  const translation = translations.get(segment.id);
-                  return (
-                    <li key={segment.id} className="border-b py-2 last:border-b-0">
-                      <TranscriptSegment
-                        speaker={nameFor(segment.speaker)}
-                        speakerIndex={segment.speaker}
-                        time={formatClock(segment.startMs / 1000)}
-                        text={segment.text}
-                        translation={translation?.text}
-                        translationLang={translation?.lang}
-                      />
-                    </li>
-                  );
-                })}
-              </ol>
-            ) : (
-              <div className="px-6 py-12 text-center">
-                <Captions aria-hidden="true" className="mx-auto size-8 text-muted-foreground" />
-                <p className="mt-4 font-medium">Chưa có nội dung để hiển thị</p>
-                <p className="mt-2 text-sm text-muted-foreground">
-                  Phụ đề sẽ xuất hiện khi người tổ chức chia sẻ nội dung.
-                </p>
+                <div className="sticky top-0 flex justify-end">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      followingRef.current = true;
+                      setFollowing(true);
+                      if (transcriptRef.current) transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
+                    }}
+                  >
+                    <ArrowDown data-icon="inline-start" /> {following ? 'Đang theo dõi' : 'Đến mới nhất'}
+                  </Button>
+                </div>
+                {visibleTimeline.length ? (
+                  <ol className="flex flex-col">
+                    {visibleTimeline.map((item) => {
+                      if (item.type === 'lifecycle') {
+                        return (
+                          <li
+                            key={`lifecycle-${item.event.revision}`}
+                            className="flex items-center gap-2 py-4 text-xs text-muted-foreground"
+                          >
+                            <time dateTime={new Date(item.event.at).toISOString()}>
+                              {new Date(item.event.at).toLocaleTimeString('vi-VN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </time>
+                            <span>
+                              {item.event.action === 'paused' ? 'Chia sẻ đã tạm dừng' : 'Chia sẻ đã tiếp tục'}
+                            </span>
+                          </li>
+                        );
+                      }
+                      const segment = item.segment;
+                      const translation = translations.get(segment.id);
+                      return (
+                        <li key={segment.id} className="border-b py-2 last:border-b-0">
+                          <TranscriptSegment
+                            speaker={nameFor(segment.speaker)}
+                            speakerIndex={segment.speaker}
+                            time={formatClock(segment.startMs / 1000)}
+                            text={segment.text}
+                            translation={translation?.text === segment.text ? undefined : translation?.text}
+                            translationLang={translation?.lang}
+                            mode={viewMode}
+                          />
+                        </li>
+                      );
+                    })}
+                  </ol>
+                ) : null}
+                {!filteredSegments.length ? (
+                  <div className="px-6 py-12 text-center">
+                    <Captions aria-hidden="true" className="mx-auto size-8 text-muted-foreground" />
+                    <p className="mt-4 font-medium">
+                      {content.segments.length ? 'Không tìm thấy nội dung phù hợp' : 'Chưa có nội dung để hiển thị'}
+                    </p>
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      {content.segments.length
+                        ? 'Hãy thử thay đổi bộ lọc hoặc từ khóa.'
+                        : 'Phụ đề sẽ xuất hiện khi người tổ chức chia sẻ nội dung.'}
+                    </p>
+                  </div>
+                ) : null}
               </div>
-            )}
-          </div>
-        </section>
-
-        <aside aria-label="Thông tin cuộc trò chuyện" className="flex min-w-0 flex-col gap-4">
-          <section aria-labelledby="speaker-title" className="rounded-2xl border bg-card p-5">
-            <div className="flex items-center gap-2 text-muted-foreground">
-              <AudioLines aria-hidden="true" className="size-4" />
-              <h2 id="speaker-title" className="text-sm font-semibold">
-                Người đang nói
-              </h2>
-            </div>
-            <p className="mt-4 font-semibold" aria-live="polite">
-              {speakingSpeaker === null ? 'Chưa xác định' : nameFor(speakingSpeaker)}
-            </p>
-            <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-              {speakingSpeaker === null ? 'Thông tin xuất hiện khi có giọng nói.' : 'Đang phát biểu'}
-            </p>
-          </section>
-          <section aria-labelledby="summary-title" className="rounded-2xl border bg-card p-5">
-            <h2 id="summary-title" className="font-semibold">
-              {content.summary?.minutes?.title || 'Tóm tắt'}
-            </h2>
-            <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-              {summaryText || 'Tóm tắt sẽ xuất hiện tại đây khi có nội dung.'}
-            </p>
-          </section>
-          {lifecycle.length ? (
-            <section className="rounded-2xl border bg-card p-5">
-              <h2 className="flex items-center gap-2 text-sm font-semibold">
-                <Clock3 aria-hidden="true" className="size-4" /> Hoạt động chia sẻ
-              </h2>
-              <ul className="mt-3 flex flex-col gap-2 text-sm text-muted-foreground" aria-label="Lịch sử chia sẻ">
-                {lifecycle.map((item, index) => (
-                  <li key={`${item}-${index}`}>{item}</li>
-                ))}
-              </ul>
             </section>
-          ) : null}
-        </aside>
+          }
+          secondary={
+            <aside aria-label="Thông tin cuộc họp" className="flex min-w-0 flex-col gap-4">
+              <section aria-labelledby="meeting-info-title" className="rounded-2xl border bg-card p-5">
+                <div className="flex items-center gap-2 text-muted-foreground">
+                  <Users aria-hidden="true" className="size-4" />
+                  <h2 id="meeting-info-title" className="text-sm font-semibold">
+                    Thông tin cuộc họp
+                  </h2>
+                </div>
+                <dl className="mt-4 flex flex-col gap-2 text-sm">
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Chủ cuộc họp</dt>
+                    <dd className="text-right font-medium">{content.hostName?.trim() || 'Chưa có tên'}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Đang xem</dt>
+                    <dd className="font-medium">{viewers === null ? 'Chưa có dữ liệu' : `${viewers} kết nối`}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-muted-foreground">Người nói</dt>
+                    <dd className="font-medium">{speakerIndexes.length}</dd>
+                  </div>
+                </dl>
+                {speakerIndexes.length ? (
+                  <ul aria-label="Danh sách người nói" className="mt-4 flex flex-wrap gap-2 border-t pt-4 text-sm">
+                    {speakerIndexes.map((speaker) => (
+                      <li key={speaker} className="max-w-full">
+                        <Badge variant={speaker === speakingSpeaker ? 'live' : 'secondary'} className="max-w-full">
+                          <span className="truncate">{nameFor(speaker)}</span>
+                          {speaker === speakingSpeaker ? <span className="shrink-0">· Đang nói</span> : null}
+                        </Badge>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-4 text-sm text-muted-foreground">Chưa xác định người nói.</p>
+                )}
+              </section>
+              <section aria-labelledby="summary-title" className="rounded-2xl border bg-card p-5">
+                <h2 id="summary-title" className="font-semibold">
+                  Tóm tắt &amp; Biên bản
+                </h2>
+                {content.summary?.minutes?.title ? (
+                  <p className="mt-3 text-sm font-medium">{content.summary.minutes.title}</p>
+                ) : null}
+                <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+                  {summaryText || 'Tóm tắt và biên bản sẽ xuất hiện tại đây khi có nội dung.'}
+                </p>
+                <p className="mt-3 text-xs text-muted-foreground">
+                  Các công cụ tóm tắt và tạo biên bản sẽ được bổ sung sau.
+                </p>
+              </section>
+            </aside>
+          }
+        />
       </div>
     </main>
   );

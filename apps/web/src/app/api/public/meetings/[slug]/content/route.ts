@@ -18,6 +18,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .select({
       meetingId: schema.meetings.id,
       ownerId: schema.meetings.ownerId,
+      hostName: schema.users.name,
       title: schema.meetings.title,
       status: schema.meetings.status,
       startedAt: schema.meetings.startedAt,
@@ -32,6 +33,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     })
     .from(schema.meetingShares)
     .innerJoin(schema.meetings, eq(schema.meetingShares.meetingId, schema.meetings.id))
+    .innerJoin(schema.users, eq(schema.users.id, schema.meetings.ownerId))
     .where(eq(schema.meetingShares.slug, parsedParams.data.slug))
     .limit(1);
 
@@ -95,6 +97,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     db
       .select({
         id: schema.segments.id,
+        seq: schema.segments.seq,
         speaker: schema.segments.speakerIdx,
         startMs: schema.segments.startMs,
         endMs: schema.segments.endMs,
@@ -130,6 +133,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   return NextResponse.json(
     {
       meeting: metadata,
+      hostName: share.hostName,
       segments,
       translations,
       summary: summary ?? null,

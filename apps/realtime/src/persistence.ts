@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { and, asc, createDb, eq, gt, isNull, schema, sql } from '@lst/db';
-import { FEATURES, requireFeature, resolveEntitlements, UNLIMITED } from '@lst/entitlements';
+import { EntitlementError, FEATURES, requireFeature, resolveEntitlements, UNLIMITED } from '@lst/entitlements';
 import type { HelloMessage, PublisherEvent } from '@lst/protocol';
 import { PublishDeniedError, type Principal, type PublishSession, type RealtimeDeps } from './server';
 
@@ -175,6 +175,54 @@ async function validateSession(db: Reader, session: PublishSession) {
 
 /** Supplies database-backed authentication, meeting admission and transactional event storage to Fastify. */
 export function createRealtimeDeps(db = createDb()): RealtimeDeps {
+  async function checkViewerGrant(grantToken: string, meetingId: string, expectedStatus: 'live' | 'ended') {
+    const [grant] = await db
+      .select({
+        meetingId: viewerGrants.meetingId,
+        shareVersion: viewerGrants.shareVersion,
+        expiresAt: viewerGrants.expiresAt,
+        revokedAt: viewerGrants.revokedAt,
+      })
+      .from(viewerGrants)
+      .where(eq(viewerGrants.tokenHash, hashToken(grantToken)))
+      .limit(1);
+    if (!grant || grant.meetingId !== meetingId || grant.revokedAt || grant.expiresAt.getTime() <= Date.now()) {
+      return false;
+    }
+    const [meeting] = await db
+      .select({ id: meetings.id, ownerId: meetings.ownerId, status: meetings.status })
+      .from(meetings)
+      .where(eq(meetings.id, meetingId))
+      .limit(1);
+    if (!meeting || meeting.status !== expectedStatus) return false;
+    const [share] = await db
+      .select({
+        enabled: meetingShares.enabled,
+        status: meetingShares.status,
+        version: meetingShares.version,
+        expiresAt: meetingShares.expiresAt,
+      })
+      .from(meetingShares)
+      .where(eq(meetingShares.meetingId, meetingId))
+      .limit(1);
+    if (
+      !share ||
+      !share.enabled ||
+      (share.status !== 'active' && share.status !== 'paused') ||
+      (share.expiresAt && share.expiresAt.getTime() <= Date.now()) ||
+      share.version !== grant.shareVersion
+    ) {
+      return false;
+    }
+    try {
+      await resolvePublishFeature(db, meeting.ownerId);
+      return true;
+    } catch (error) {
+      if (error instanceof PublishDeniedError || error instanceof EntitlementError) return false;
+      throw error;
+    }
+  }
+
   return {
     async authenticate(token): Promise<Principal | null> {
       if (token.length > 256) return null;
@@ -373,52 +421,8 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
       session.ackedSeq = committedSeq;
     },
 
-    async validateViewerGrant(grantToken: string, meetingId: string): Promise<boolean> {
-      const [grant] = await db
-        .select({
-          meetingId: viewerGrants.meetingId,
-          shareVersion: viewerGrants.shareVersion,
-          expiresAt: viewerGrants.expiresAt,
-          revokedAt: viewerGrants.revokedAt,
-        })
-        .from(viewerGrants)
-        .where(eq(viewerGrants.tokenHash, hashToken(grantToken)))
-        .limit(1);
-      if (!grant || grant.meetingId !== meetingId || grant.revokedAt || grant.expiresAt.getTime() <= Date.now()) {
-        return false;
-      }
-      const [meeting] = await db
-        .select({ id: meetings.id, ownerId: meetings.ownerId, status: meetings.status })
-        .from(meetings)
-        .where(eq(meetings.id, meetingId))
-        .limit(1);
-      if (!meeting || meeting.status !== 'live') return false;
-      const [share] = await db
-        .select({
-          enabled: meetingShares.enabled,
-          status: meetingShares.status,
-          version: meetingShares.version,
-          expiresAt: meetingShares.expiresAt,
-        })
-        .from(meetingShares)
-        .where(eq(meetingShares.meetingId, meetingId))
-        .limit(1);
-      if (
-        !share ||
-        !share.enabled ||
-        (share.status !== 'active' && share.status !== 'paused') ||
-        (share.expiresAt && share.expiresAt.getTime() <= Date.now()) ||
-        share.version !== grant.shareVersion
-      ) {
-        return false;
-      }
-      try {
-        await resolvePublishFeature(db, meeting.ownerId);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    validateViewerGrant: (grantToken, meetingId) => checkViewerGrant(grantToken, meetingId, 'live'),
+    validateViewerEnd: (grantToken, meetingId) => checkViewerGrant(grantToken, meetingId, 'ended'),
 
     async getViewerSnapshot(meetingId: string): Promise<unknown> {
       const [meeting] = await db
@@ -442,6 +446,7 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
         db
           .select({
             id: segments.id,
+            seq: segments.seq,
             speaker: segments.speakerIdx,
             startMs: segments.startMs,
             endMs: segments.endMs,
@@ -487,7 +492,13 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           and(eq(viewerEvents.meetingId, meetingId), gt(viewerEvents.seq, afterSeq), gt(viewerEvents.expiresAt, now)),
         )
         .orderBy(asc(viewerEvents.seq));
-      return rows.map((row) => ({ seq: row.seq, event: row.payload }));
+      return rows.map((row) => ({
+        seq: row.seq,
+        event:
+          row.payload && typeof row.payload === 'object' && 'type' in row.payload && row.payload.type === 'segment'
+            ? { ...row.payload, seq: row.seq }
+            : row.payload,
+      }));
     },
 
     async getViewerLifecycle(meetingId: string, afterRevision: number) {
@@ -496,6 +507,7 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
           revision: shareLifecycleEvents.revision,
           action: shareLifecycleEvents.action,
           at: shareLifecycleEvents.at,
+          afterSeq: shareLifecycleEvents.afterSeq,
         })
         .from(shareLifecycleEvents)
         .where(and(eq(shareLifecycleEvents.meetingId, meetingId), gt(shareLifecycleEvents.revision, afterRevision)))
@@ -504,6 +516,7 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
         revision: row.revision,
         action: row.action,
         at: row.at.getTime(),
+        afterSeq: row.afterSeq,
       }));
     },
   };

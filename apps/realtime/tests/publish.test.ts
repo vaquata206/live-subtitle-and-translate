@@ -74,11 +74,11 @@ const final = (seq: number) => ({
   segment: { id: `s${seq}`, speaker: 0, text: `line ${seq}`, start: seq, end: seq + 1 },
 });
 
-async function openViewer(publisherUrl: string) {
+async function openViewer(publisherUrl: string, includeViewerCounts = false, token = 'a'.repeat(43)) {
   const controller = new AbortController();
   const url = publisherUrl.replace('ws:', 'http:').replace('/v1/publish', `/v1/viewer/${MEETING}/stream`);
   const response = await fetch(url, {
-    headers: { authorization: `Bearer ${'a'.repeat(43)}` },
+    headers: { authorization: `Bearer ${token}` },
     signal: controller.signal,
   });
   expect(response.status).toBe(200);
@@ -94,7 +94,10 @@ async function openViewer(publisherUrl: string) {
           const block = buffer.slice(0, index);
           buffer = buffer.slice(index + 2);
           const data = block.split('\n').find((line) => line.startsWith('data:'));
-          if (data) return JSON.parse(data.slice(5)) as Record<string, unknown>;
+          if (data) {
+            const event = JSON.parse(data.slice(5)) as Record<string, unknown>;
+            if (includeViewerCounts || event.type !== 'viewers') return event;
+          }
           continue;
         }
         const chunk = await reader.read();
@@ -123,6 +126,152 @@ describe('realtime publish endpoint', () => {
     expect(res.statusCode).toBe(403);
     expect(res.json()).toEqual({ error: 'invalid_grant' });
     await app.close();
+  });
+
+  it('updates the connection count when viewers join and leave', async () => {
+    const { deps } = fakeDeps();
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    const url = await start(deps);
+    const first = await openViewer(url, true);
+    let second: Awaited<ReturnType<typeof openViewer>> | undefined;
+    try {
+      await first.next();
+      expect(await first.next()).toEqual({ type: 'viewers', count: 1 });
+      second = await openViewer(url, true);
+      await second.next();
+      expect(await second.next()).toEqual({ type: 'viewers', count: 2 });
+      expect(await first.next()).toEqual({ type: 'viewers', count: 2 });
+      second.abort();
+      expect(await first.next()).toEqual({ type: 'viewers', count: 1 });
+    } finally {
+      second?.abort();
+      first.abort();
+    }
+  });
+
+  it('does not delay captions behind a slow viewer-count validation', async () => {
+    const { deps } = fakeDeps();
+    let release!: () => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const validating = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let block = false;
+    deps.validateViewerGrant = async (grant) => {
+      if (block && grant === 'a'.repeat(43)) {
+        block = false;
+        started();
+        await waiting;
+      }
+      return true;
+    };
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    const url = await start(deps);
+    const first = await openViewer(url, true);
+    const publisher = connect(url);
+    let second: Awaited<ReturnType<typeof openViewer>> | undefined;
+    try {
+      await first.next();
+      await first.next();
+      await publisher.open;
+      publisher.send(hello());
+      await publisher.next();
+      block = true;
+      second = await openViewer(url, true, 'b'.repeat(43));
+      await validating;
+      publisher.send(final(3));
+      await publisher.next((message) => message.type === 'ack');
+      const event = await Promise.race([
+        first.next(),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error('viewer caption was blocked by the count')), 500),
+        ),
+      ]);
+      expect(event).toMatchObject({ type: 'segment', segment: { id: 's3' } });
+    } finally {
+      release();
+      second?.abort();
+      first.abort();
+      publisher.ws.close();
+    }
+  });
+
+  it('delivers lifecycle entries with their durable sequence boundary', async () => {
+    const { deps } = fakeDeps();
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerLifecycle = async (_meetingId, revision) =>
+      revision ? [] : [{ revision: 2, action: 'paused', at: 123, afterSeq: 7 }];
+    const viewer = await openViewer(await start(deps, 50), true);
+    try {
+      await viewer.next();
+      await viewer.next();
+      expect(await viewer.next()).toEqual({
+        type: 'share.lifecycle',
+        revision: 2,
+        action: 'paused',
+        at: 123,
+        afterSeq: 7,
+      });
+    } finally {
+      viewer.abort();
+    }
+  });
+
+  it.each(['publisher', 'fallback'] as const)(
+    'sends only an authorized terminal status when the meeting ends through %s',
+    async (source) => {
+      const { deps } = fakeDeps();
+      let ended = false;
+      deps.validateViewerGrant = async () => !ended;
+      deps.validateViewerEnd = async () => ended;
+      deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+      deps.handleEvents = async (_session, events) => {
+        if (events.some((event) => event.type === 'meeting.end')) ended = true;
+      };
+      const url = await start(deps, 50);
+      const viewer = await openViewer(url, true);
+      const publisher = connect(url);
+      try {
+        await viewer.next();
+        await viewer.next();
+        await publisher.open;
+        publisher.send(hello());
+        await publisher.next();
+        if (source === 'publisher') {
+          publisher.send({ type: 'meeting.end', seq: 3, endedAt: Date.now() });
+          await publisher.next((message) => message.type === 'ack');
+        } else {
+          ended = true;
+        }
+        expect(await viewer.next()).toEqual({ type: 'status', status: 'ended' });
+        expect(await viewer.next()).toBeNull();
+      } finally {
+        viewer.abort();
+        publisher.ws.close();
+      }
+    },
+  );
+
+  it('does not disclose terminal status to a revoked viewer', async () => {
+    const { deps } = fakeDeps();
+    let valid = true;
+    deps.validateViewerGrant = async () => valid;
+    deps.validateViewerEnd = async () => false;
+    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    const viewer = await openViewer(await start(deps, 50), true);
+    try {
+      await viewer.next();
+      await viewer.next();
+      valid = false;
+      expect(await viewer.next()).toBeNull();
+    } finally {
+      viewer.abort();
+    }
   });
 
   it('delivers names and ephemeral speaker identity, then stops on grant revocation', async () => {
@@ -240,10 +389,11 @@ describe('realtime publish endpoint', () => {
     deps.validateViewerGrant = async () => (block ? new Promise<boolean>(() => {}) : true);
     deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
     const url = await start(deps, 5_000, false, 100);
-    const viewer = await openViewer(url);
+    const viewer = await openViewer(url, true);
     const publisher = connect(url);
     try {
       await viewer.next();
+      expect(await viewer.next()).toEqual({ type: 'viewers', count: 1 });
       await publisher.open;
       publisher.send(hello());
       await publisher.next();
@@ -305,9 +455,10 @@ describe('realtime publish endpoint', () => {
     const validating = new Promise<void>((resolve) => {
       started = resolve;
     });
-    let checks = 0;
+    let block = false;
     deps.validateViewerGrant = async () => {
-      if (++checks === 3) {
+      if (block) {
+        block = false;
         started();
         await waiting;
       }
@@ -315,13 +466,15 @@ describe('realtime publish endpoint', () => {
     };
     deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
     const url = await start(deps);
-    const viewer = await openViewer(url);
+    const viewer = await openViewer(url, true);
     const publisher = connect(url);
     try {
       await viewer.next();
+      expect(await viewer.next()).toEqual({ type: 'viewers', count: 1 });
       await publisher.open;
       publisher.send(hello());
       await publisher.next();
+      block = true;
       publisher.send({ type: 'segment.interim', speaker: 0, text: '' });
       await validating;
       publisher.send(final(3));

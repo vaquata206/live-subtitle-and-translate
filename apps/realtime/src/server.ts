@@ -35,12 +35,14 @@ export interface RealtimeDeps {
   /** Stores events before resolving; the DB implementation does not yet provide viewer fan-out. */
   handleEvents(session: PublishSession, events: PublisherEvent[], isStopped?: () => boolean): Promise<void>;
   validateViewerGrant?(grantToken: string, meetingId: string): Promise<boolean>;
+  /** Authorizes only the terminal status for an already-connected viewer, never meeting content. */
+  validateViewerEnd?(grantToken: string, meetingId: string): Promise<boolean>;
   getViewerSnapshot?(meetingId: string): Promise<unknown>;
   getViewerReplay?(meetingId: string, afterSeq: number): Promise<Array<{ seq: number; event: unknown }>>;
   getViewerLifecycle?(
     meetingId: string,
     afterRevision: number,
-  ): Promise<Array<{ revision: number; action: 'paused' | 'resumed'; at: number }>>;
+  ): Promise<Array<{ revision: number; action: 'paused' | 'resumed'; at: number; afterSeq?: number }>>;
 }
 
 export interface ServerOptions {
@@ -78,6 +80,7 @@ export async function buildServer({
   await app.register(websocket, { options: { maxPayload: maxMessageBytes } });
   type ViewerSubscriber = {
     enqueue: (data: unknown, id?: string, publisher?: PublishSession, isCurrent?: () => boolean) => void;
+    updateCount: (count: number) => void;
   };
   const viewerSubscribers = new Map<string, Set<ViewerSubscriber>>();
   const withViewerTimeout = async <T>(operation: Promise<T>): Promise<T> => {
@@ -103,6 +106,11 @@ export async function buildServer({
     for (const subscriber of viewerSubscribers.get(meetingId) ?? []) {
       subscriber.enqueue(event, id, publisher, isCurrent);
     }
+  };
+  const updateViewerCounts = (meetingId: string) => {
+    const subscribers = viewerSubscribers.get(meetingId);
+    if (!subscribers) return;
+    for (const subscriber of subscribers) subscriber.updateCount(subscribers.size);
   };
 
   app.get('/health', async () => ({ status: 'ok', service: 'realtime', protocol: PROTOCOL_VERSION }));
@@ -276,7 +284,7 @@ export async function buildServer({
           await withTimeout(deps.handleEvents(current, [msg], () => stopped));
           if (!stopped && !alreadyAcked) {
             let viewerEvent: unknown = null;
-            if (msg.type === 'segment.final') viewerEvent = { type: 'segment', segment: msg.segment };
+            if (msg.type === 'segment.final') viewerEvent = { type: 'segment', seq: msg.seq, segment: msg.segment };
             if (msg.type === 'segment.translation')
               viewerEvent = { type: 'translation', id: msg.id, lang: msg.lang, text: msg.text };
             if (msg.type === 'speaker.rename') viewerEvent = { type: 'speakers', names: { [msg.speaker]: msg.name } };
@@ -336,6 +344,8 @@ export async function buildServer({
     let replayedThrough = 0;
     let pendingSignal: { data: unknown; publisher: PublishSession; isCurrent?: () => boolean } | undefined;
     let checkingSignal = false;
+    let pendingCount: number | undefined;
+    let checkingCount = false;
     let finishSync!: () => void;
     const synced = new Promise<void>((resolve) => {
       finishSync = resolve;
@@ -348,6 +358,7 @@ export async function buildServer({
       if (timerHolder.current) clearInterval(timerHolder.current);
       subscribers.delete(subscriber);
       if (subscribers.size === 0) viewerSubscribers.delete(meetingId);
+      else updateViewerCounts(meetingId);
       if (!reply.raw.destroyed) reply.raw.end();
     };
     const send = (event: string, data: unknown, id?: string) => {
@@ -356,6 +367,36 @@ export async function buildServer({
       reply.raw.write(`event: ${event}\n`);
       reply.raw.write(`data: ${JSON.stringify(data)}\n\n`);
       if (reply.raw.writableLength > 256 * 1024) close();
+    };
+    const endOrClose = async () => {
+      if (!closed && deps.validateViewerEnd && (await withViewerTimeout(deps.validateViewerEnd(grant, meetingId)))) {
+        send('message', { type: 'status', status: 'ended' });
+      }
+      close();
+    };
+    const processCount = () => {
+      if (checkingCount) return;
+      checkingCount = true;
+      void (async () => {
+        await synced;
+        while (pendingCount !== undefined && !closed) {
+          const count = pendingCount;
+          pendingCount = undefined;
+          if (!(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+            await endOrClose();
+            return;
+          }
+          send('message', { type: 'viewers', count });
+        }
+      })()
+        .catch(() => {
+          req.log.error({ code: 'VIEWER_FANOUT_FAILED' }, 'viewer event delivery failed');
+          close();
+        })
+        .finally(() => {
+          checkingCount = false;
+          if (pendingCount !== undefined && !closed) processCount();
+        });
     };
     const processSignal = () => {
       if (checkingSignal) return;
@@ -367,7 +408,7 @@ export async function buildServer({
           pendingSignal = undefined;
           if (signal.isCurrent && !signal.isCurrent()) continue;
           if (!(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
-            close();
+            await endOrClose();
             return;
           }
           try {
@@ -378,7 +419,7 @@ export async function buildServer({
             throw error;
           }
           if (closed || !(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
-            close();
+            await endOrClose();
             return;
           }
           if (!signal.isCurrent || signal.isCurrent()) send('message', signal.data);
@@ -394,6 +435,10 @@ export async function buildServer({
         });
     };
     const subscriber: ViewerSubscriber = {
+      updateCount(count) {
+        pendingCount = count;
+        processCount();
+      },
       enqueue(data, id, publisher, isCurrent) {
         if (closed) return;
         if (publisher) {
@@ -410,7 +455,7 @@ export async function buildServer({
             await synced;
             if (id && /^\d+$/.test(id) && Number(id) <= replayedThrough) return;
             if (closed || !(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
-              close();
+              await endOrClose();
               return;
             }
             send('message', data, id);
@@ -427,12 +472,13 @@ export async function buildServer({
     subscribers.add(subscriber);
     viewerSubscribers.set(meetingId, subscribers);
     reply.raw.on('close', close);
+    updateViewerCounts(meetingId);
 
     try {
       if (deps.getViewerSnapshot) {
         const snapshot = await withViewerTimeout(deps.getViewerSnapshot(meetingId));
         if (closed || !(await withViewerTimeout(deps.validateViewerGrant(grant, meetingId)))) {
-          close();
+          await endOrClose();
           return reply;
         }
         send(
@@ -448,7 +494,7 @@ export async function buildServer({
       if (deps.getViewerReplay) {
         const replay = await withViewerTimeout(deps.getViewerReplay(meetingId, afterSeq));
         if (closed || !(await withViewerTimeout(deps.validateViewerGrant(grant, meetingId)))) {
-          close();
+          await endOrClose();
           return reply;
         }
         for (const item of replay) {
@@ -474,15 +520,25 @@ export async function buildServer({
         checking = true;
         try {
           if (!(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
-            close();
+            await endOrClose();
             return;
           }
           if (deps.getViewerLifecycle) {
             const lifecycle = await withViewerTimeout(deps.getViewerLifecycle(meetingId, revision));
+            if (closed || !(await withViewerTimeout(deps.validateViewerGrant!(grant, meetingId)))) {
+              await endOrClose();
+              return;
+            }
             for (const item of lifecycle) {
               send(
                 'share.lifecycle',
-                { type: 'share.lifecycle', action: item.action, revision: item.revision, at: item.at },
+                {
+                  type: 'share.lifecycle',
+                  action: item.action,
+                  revision: item.revision,
+                  at: item.at,
+                  ...(item.afterSeq === undefined ? {} : { afterSeq: item.afterSeq }),
+                },
                 `lifecycle:${item.revision}`,
               );
               revision = Math.max(revision, item.revision);

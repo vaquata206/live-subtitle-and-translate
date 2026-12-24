@@ -9,3 +9,4 @@ export { FaqList, type FaqListProps } from './components/faq-list';
 export { PricingCard, type PricingCardProps } from './components/pricing-card';
 export { ProductPreview } from './components/product-preview';
 export { MeetingIllustration } from './components/meeting-illustration';
+export { ResponsiveSplit } from './components/responsive-split';

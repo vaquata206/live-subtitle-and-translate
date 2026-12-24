@@ -58,6 +58,7 @@ vi.mock('../src/lib/auth/entitlements', () => ({
 
 import { NextRequest } from 'next/server';
 import { POST as getPublicContent } from '../src/app/api/public/meetings/[slug]/content/route';
+import { GET as getPublicStatus } from '../src/app/api/public/meetings/[slug]/status/route';
 import { PUT as updateShare } from '../src/app/api/meetings/[id]/share/route';
 import { hashSharePin } from '../src/lib/shares/pin';
 
@@ -72,6 +73,52 @@ describe('meeting shares API', () => {
     }));
     mocks.inserted = [];
     mocks.entitlements = resolveEntitlements({ code: 'user', features: {} });
+  });
+
+  it('only discloses an ended state for an enabled, unexpired and entitled share', async () => {
+    const request = new Request('http://localhost/api/public/meetings/abcdefghijklmnop/status');
+    const context = { params: Promise.resolve({ slug: 'abcdefghijklmnop' }) };
+    const share = {
+      ownerId: 'owner-1',
+      meetingStatus: 'ended',
+      enabled: true,
+      pinHash: 'synthetic-hash',
+      expiresAt: null,
+    };
+    mocks.entitlements = resolveEntitlements({
+      code: 'user',
+      features: { 'share.pin_link': true, 'publish.live': true },
+    });
+    mocks.rows = [[share]];
+    const ended = await getPublicStatus(request, context);
+    expect(ended.status).toBe(410);
+    expect(ended.headers.get('cache-control')).toBe('no-store');
+    expect(await ended.text()).toBe('');
+    expect(mocks.inserted).toEqual([]);
+
+    for (const hidden of [
+      null,
+      { ...share, meetingStatus: 'live' },
+      { ...share, enabled: false },
+      { ...share, pinHash: null },
+      { ...share, pinHash: '' },
+      { ...share, expiresAt: new Date(0) },
+    ]) {
+      mocks.rows = [hidden ? [hidden] : []];
+      const response = await getPublicStatus(request, context);
+      expect(response.status).toBe(204);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.text()).toBe('');
+    }
+    for (const feature of ['share.pin_link', 'publish.live']) {
+      mocks.entitlements = resolveEntitlements({ code: 'user', features: { [feature]: true } });
+      mocks.rows = [[share]];
+      expect((await getPublicStatus(request, context)).status).toBe(204);
+    }
+    mocks.entitlements = null;
+    mocks.rows = [[share]];
+    expect((await getPublicStatus(request, context)).status).toBe(204);
+    expect((await getPublicStatus(request, { params: Promise.resolve({ slug: 'invalid' }) })).status).toBe(400);
   });
 
   it('denies share creation when share.pin_link is not entitled', async () => {
@@ -176,6 +223,7 @@ describe('meeting shares API', () => {
     const share = (pinHash: string, endedAt: Date) => ({
       meetingId: 'meeting-1',
       ownerId: 'owner-1',
+      hostName: 'Synthetic host',
       title: 'Synthetic',
       status: 'live',
       startedAt: endedAt,
@@ -199,14 +247,19 @@ describe('meeting shares API', () => {
     mocks.rows = [
       [share(hashOne, new Date())],
       [{ attempts: 0 }],
-      [{ id: 'synthetic', text: 'synthetic' }],
+      [{ id: 'synthetic', seq: 7, text: 'synthetic' }],
       [],
       [],
       [{ index: 0, name: 'Synthetic speaker' }],
     ];
     const allowed = await getPublicContent(request('123456'), context);
     expect(allowed.status).toBe(200);
-    expect(await allowed.json()).toMatchObject({ shareStatus: 'active', speakers: { 0: 'Synthetic speaker' } });
+    expect(await allowed.json()).toMatchObject({
+      hostName: 'Synthetic host',
+      segments: [{ id: 'synthetic', seq: 7, text: 'synthetic' }],
+      shareStatus: 'active',
+      speakers: { 0: 'Synthetic speaker' },
+    });
     mocks.rows = [[share(hashTwo, new Date())], [{ attempts: 0 }]];
     expect((await getPublicContent(request('123456'), context)).status).toBe(403);
   });

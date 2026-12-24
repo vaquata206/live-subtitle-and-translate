@@ -1,6 +1,81 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/public/meetings/abcdefghijklmnop/status', (route) => route.fulfill({ status: 204 }));
+});
+
+test('checking a meeting shows an accessible waiting state', async ({ page }) => {
+  let releaseStatus = () => {};
+  const pending = new Promise<void>((resolve) => {
+    releaseStatus = resolve;
+  });
+  await page.route('**/api/public/meetings/abcdefghijklmnop/status', async (route) => {
+    await pending;
+    await route.fulfill({ status: 410 });
+  });
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/m/abcdefghijklmnop');
+    await expect(page.getByRole('status')).toContainText('Đang kiểm tra cuộc họp…');
+    await expect(page.getByLabel('Mã truy cập riêng')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  } finally {
+    releaseStatus();
+  }
+  await expect(page.getByRole('heading', { name: 'Cuộc họp đã kết thúc' })).toBeVisible();
+});
+
+test('ended meetings show no PIN form or meeting content', async ({ page }) => {
+  let contentRequests = 0;
+  await page.route('**/api/public/meetings/abcdefghijklmnop/status', (route) => route.fulfill({ status: 410 }));
+  await page.route('**/api/public/meetings/abcdefghijklmnop/content', (route) => {
+    contentRequests++;
+    return route.abort();
+  });
+  await page.goto('/m/abcdefghijklmnop');
+  await expect(page.getByRole('heading', { name: 'Cuộc họp đã kết thúc' })).toBeVisible();
+  await expect(page.getByLabel('Mã truy cập riêng')).toHaveCount(0);
+  expect(contentRequests).toBe(0);
+  await expect(page.getByRole('link', { name: 'Về trang chủ', exact: true })).toHaveAttribute('href', '/');
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.getByRole('heading', { name: 'Cuộc họp đã kết thúc' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  }
+});
+
+test('status failures are explicit and retryable', async ({ page }) => {
+  let status = 500;
+  await page.route('**/api/public/meetings/abcdefghijklmnop/status', (route) => route.fulfill({ status }));
+  await page.goto('/m/abcdefghijklmnop');
+  await expect(page.getByRole('heading', { name: 'Không thể kiểm tra cuộc họp' })).toBeVisible();
+  await expect(page.getByLabel('Mã truy cập riêng')).toHaveCount(0);
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  status = 204;
+  await page.getByRole('button', { name: 'Thử lại' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByLabel('Mã truy cập riêng')).toBeVisible();
+});
+
+test('viewer detects a meeting ending while submitting the PIN', async ({ page }) => {
+  let ended = false;
+  await page.route('**/api/public/meetings/abcdefghijklmnop/status', (route) =>
+    route.fulfill({ status: ended ? 410 : 204 }),
+  );
+  await page.route('**/api/public/meetings/abcdefghijklmnop/content', (route) => {
+    ended = true;
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('/m/abcdefghijklmnop');
+  await page.getByLabel('Mã truy cập riêng').fill('123456');
+  await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+  await expect(page.getByRole('heading', { name: 'Cuộc họp đã kết thúc' })).toBeVisible();
+  await expect(page.getByLabel('Mã truy cập riêng')).toHaveCount(0);
+});
+
 test('public viewer keeps the PIN while waiting for the user to enter it', async ({ page }) => {
   let navigations = 0;
   page.on('request', (request) => {
@@ -58,7 +133,7 @@ test('public viewer handles an empty server error and can retry', async ({ page 
   await expect(page.getByText('Synthetic viewer content')).toBeVisible();
 });
 
-test('public viewer presents speaker names and clears transient activity on pause or disconnect', async ({ page }) => {
+test('public viewer filters its timeline and displays meeting activity and status', async ({ page }) => {
   const meeting = {
     id: '00000000-0000-4000-8000-000000000001',
     title: 'Synthetic viewer meeting',
@@ -70,8 +145,9 @@ test('public viewer presents speaker names and clears transient activity on paus
     route.fulfill({
       json: {
         meeting,
+        hostName: 'Synthetic host',
         speakers: { 0: 'Synthetic speaker' },
-        segments: [{ id: 'first', speaker: 0, startMs: 2000, text: 'Synthetic original' }],
+        segments: [{ id: 'first', seq: 1, speaker: 0, startMs: 2000, text: 'Synthetic original' }],
         translations: [{ segmentId: 'first', lang: 'vi', text: 'Bản dịch mẫu' }],
         summary: { liveText: 'Tóm tắt mẫu', minutes: { title: 'Tóm tắt cuộc họp', summary: 'Bản tóm tắt đã lưu' } },
         grantToken: 'a'.repeat(43),
@@ -100,41 +176,79 @@ test('public viewer presents speaker names and clears transient activity on paus
   await page.getByLabel('Mã truy cập riêng').fill('123456');
   await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
   await expect(page.getByText('Synthetic original')).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Tóm tắt cuộc họp' })).toContainText('Tóm tắt mẫu');
+  const meetingInfo = page.getByRole('region', { name: 'Thông tin cuộc họp' });
+  await expect(meetingInfo).toContainText('Synthetic host');
+  await expect(meetingInfo).toContainText('Chưa có dữ liệu');
+  await expect(page.getByRole('region', { name: 'Tóm tắt & Biên bản' })).toContainText('Tóm tắt mẫu');
   await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, 'viewerPush'))).toBe('function');
   await push({
     type: 'snapshot',
     meeting,
     shareStatus: 'active',
     speakers: { 0: 'Synthetic speaker' },
-    segments: [{ id: 'first', speaker: 0, startMs: 2000, endMs: 3000, text: 'Synthetic original' }],
+    segments: [{ id: 'first', seq: 1, speaker: 0, startMs: 2000, endMs: 3000, text: 'Synthetic original' }],
     translations: [{ segmentId: 'first', lang: 'vi', text: 'Bản dịch mẫu' }],
   });
   await expect(page.getByRole('status')).toContainText('Đang nhận nội dung trực tiếp');
+  await push({ type: 'viewers', count: 3 });
+  await expect(meetingInfo).toContainText('3 kết nối');
   await push({ type: 'summary', text: 'Tóm tắt mới', lang: 'vi' });
-  await expect(page.getByRole('region', { name: 'Tóm tắt cuộc họp' })).toContainText('Tóm tắt mới');
-  const currentSpeaker = page.getByRole('region', { name: 'Người đang nói' });
+  await expect(page.getByRole('region', { name: 'Tóm tắt & Biên bản' })).toContainText('Tóm tắt mới');
   await push({ type: 'interim', speaker: 0, text: '' });
-  await expect(currentSpeaker).toContainText('Synthetic speaker');
-  await push({ type: 'speakers', names: { 0: '' } });
-  await expect(currentSpeaker).toContainText('Speaker 1');
+  await expect(meetingInfo).toContainText('Đang nói');
+  await push({ type: 'speakers', names: { 0: '', 1: 'Synthetic second speaker' } });
+  await expect(meetingInfo).toContainText('Speaker 1');
+  await expect(meetingInfo.getByRole('listitem')).toHaveCount(2);
   await push({
     type: 'segment',
-    segment: { id: 'second', speaker: 0, start: 65, end: 66, text: 'Synthetic later caption' },
+    seq: 3,
+    segment: { id: 'second', speaker: 1, start: 65, end: 66, text: 'Synthetic later caption' },
   });
+  await push({ type: 'translation', id: 'second', lang: 'vi', text: 'Synthetic later caption' });
   await expect(page.getByText('00:01:05')).toBeVisible();
-  await expect(currentSpeaker).toContainText('Chưa xác định');
+  await expect(meetingInfo).not.toContainText('Đang nói');
+  await page.getByLabel('Chế độ xem').selectOption('original');
+  await expect(page.getByText('Bản dịch mẫu')).toHaveCount(0);
+  await page.getByLabel('Chế độ xem').selectOption('translation');
+  await expect(page.getByText('Synthetic original')).toHaveCount(0);
+  await expect(page.getByText('Bản dịch mẫu')).toBeVisible();
+  await expect(page.getByText('Synthetic later caption')).toBeVisible();
+  await page.getByLabel('Chế độ xem').selectOption('bilingual');
+  await page.getByLabel('Tìm nội dung').fill('Bản dịch mẫu');
+  await expect(page.getByText('Synthetic original')).toBeVisible();
+  await expect(page.getByText('Synthetic later caption')).toHaveCount(0);
+  await page.getByLabel('Tìm nội dung').fill('');
+  await page.getByLabel('Người nói', { exact: true }).selectOption('1');
+  await expect(page.getByText('Synthetic original')).toHaveCount(0);
+  await expect(page.getByText('Synthetic later caption')).toBeVisible();
+  await page.getByLabel('Tìm nội dung').fill('không tìm thấy');
+  await expect(page.getByText('Không tìm thấy nội dung phù hợp')).toBeVisible();
+  await page.getByLabel('Tìm nội dung').fill('');
+  await page.getByLabel('Người nói', { exact: true }).selectOption('all');
   await push({ type: 'interim', speaker: 0, text: '' });
-  await expect(currentSpeaker).toContainText('Speaker 1');
-  await expect(currentSpeaker).toContainText('Chưa xác định', { timeout: 5000 });
+  await expect(meetingInfo).toContainText('Đang nói');
+  await expect(meetingInfo).not.toContainText('Đang nói', { timeout: 5000 });
   await push({ type: 'interim', speaker: 0, text: '' });
-  await push({ type: 'share.lifecycle', action: 'paused', revision: 1, at: 1 });
+  await push({ type: 'share.lifecycle', action: 'paused', revision: 1, at: 1, afterSeq: 1 });
   await expect(page.getByRole('status')).toContainText('Chia sẻ đã tạm dừng');
   await push({ type: 'interim', speaker: 0, text: '' });
-  await expect(currentSpeaker).toContainText('Chưa xác định');
-  await push({ type: 'share.lifecycle', action: 'resumed', revision: 2, at: 2 });
+  await expect(meetingInfo).not.toContainText('Đang nói');
+  await push({ type: 'share.lifecycle', action: 'resumed', revision: 2, at: 2, afterSeq: 1 });
+  await push({ type: 'share.lifecycle', action: 'resumed', revision: 2, at: 2, afterSeq: 1 });
+  const scroller = page.getByRole('region', { name: 'Nội dung phụ đề' });
+  await expect(scroller.getByText('Chia sẻ đã tiếp tục')).toBeVisible();
+  await expect(scroller.getByText('Chia sẻ đã tiếp tục')).toHaveCount(1);
+  const timeline = await scroller.locator('li').allTextContents();
+  expect(timeline.findIndex((item) => item.includes('Synthetic original'))).toBeLessThan(
+    timeline.findIndex((item) => item.includes('Chia sẻ đã tạm dừng')),
+  );
+  expect(timeline.findIndex((item) => item.includes('Chia sẻ đã tiếp tục'))).toBeLessThan(
+    timeline.findIndex((item) => item.includes('Synthetic later caption')),
+  );
+  await expect(page.getByRole('heading', { name: 'Hoạt động chia sẻ' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Người đang nói' })).toHaveCount(0);
   await push({ type: 'interim', speaker: 0, text: '' });
-  await expect(currentSpeaker).toContainText('Speaker 1');
+  await expect(meetingInfo).toContainText('Đang nói');
   await page.evaluate(() => {
     for (let index = 0; index < 30; index++) {
       Reflect.get(
@@ -146,7 +260,6 @@ test('public viewer presents speaker names and clears transient activity on paus
       });
     }
   });
-  const scroller = page.getByRole('region', { name: 'Nội dung phụ đề' });
   await expect(page.getByText('Caption 29', { exact: true })).toBeVisible();
   await expect
     .poll(() => scroller.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight))
@@ -157,11 +270,15 @@ test('public viewer presents speaker names and clears transient activity on paus
   const jump = page.getByRole('button', { name: 'Đến mới nhất' });
   await expect(jump).toBeVisible();
   await jump.focus();
-  await page.keyboard.press('PageDown');
-  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press('End');
+  await expect
+    .poll(() => scroller.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight))
+    .toBeLessThanOrEqual(1);
+  await expect(page.getByRole('button', { name: 'Đang theo dõi' })).toBeVisible();
   await scroller.evaluate((element) => {
     element.scrollTop = 0;
   });
+  await expect(jump).toBeVisible();
   await push({
     type: 'segment',
     segment: { id: 'scroll-later', speaker: 0, start: 200, end: 201, text: 'Latest caption' },
@@ -173,14 +290,38 @@ test('public viewer presents speaker names and clears transient activity on paus
     .poll(() => scroller.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight))
     .toBeLessThanOrEqual(1);
   await expect(jump).toHaveCount(0);
+  await push({ type: 'status', status: 'ended' });
   await page.evaluate(() => Reflect.get(window, 'viewerClose')());
-  await expect(page.getByRole('status')).toContainText('Đã mất kết nối');
-  await expect(currentSpeaker).toContainText('Chưa xác định');
+  await expect(page.getByRole('status')).toContainText('Cuộc họp đã kết thúc');
+  await expect(meetingInfo).not.toContainText('Đang nói');
+  await expect(page.getByText('Latest caption')).toHaveCount(1);
 
-  for (const width of [1440, 390]) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const conversation = page.getByRole('region', { name: 'Nội dung cuộc trò chuyện' });
+  const separator = page.getByRole('separator', { name: 'Điều chỉnh kích thước hai phần' });
+  const originalWidth = (await conversation.boundingBox())!.width;
+  await separator.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(async () => (await conversation.boundingBox())!.width).toBeLessThan(originalWidth);
+  const keyboardWidth = (await conversation.boundingBox())!.width;
+  const handle = (await separator.boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(handle.x - 100, handle.y + 20, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await conversation.boundingBox())!.width).toBeLessThan(keyboardWidth);
+  const tags = meetingInfo.getByRole('list', { name: 'Danh sách người nói' }).getByRole('listitem');
+  const firstTag = (await tags.nth(0).boundingBox())!;
+  const secondTag = (await tags.nth(1).boundingBox())!;
+  expect(firstTag.y).toBe(secondTag.y);
+  expect(secondTag.x).toBeGreaterThan(firstTag.x);
+
+  for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
+    if (width < 1024) await expect(separator).toHaveCount(0);
+    else await expect(separator).toBeVisible();
     const conversation = await page.getByRole('region', { name: 'Nội dung cuộc trò chuyện' }).boundingBox();
-    const aside = await page.getByRole('complementary', { name: 'Thông tin cuộc trò chuyện' }).boundingBox();
+    const aside = await page.getByRole('complementary', { name: 'Thông tin cuộc họp' }).boundingBox();
     expect(conversation).not.toBeNull();
     expect(aside).not.toBeNull();
     if (conversation && aside) {
