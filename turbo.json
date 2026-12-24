@@ -7,7 +7,6 @@
     "DATABASE_URL_UNPOOLED",
     "AUTH_*",
     "APP_*",
-    "REDIS_URL",
     "SMTP_URL",
     "HOST",
     "PORT",

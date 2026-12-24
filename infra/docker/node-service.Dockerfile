@@ -1,4 +1,4 @@
-# Builds a Node service from the monorepo: --build-arg APP=realtime|worker
+# Builds the realtime Node service from the monorepo: --build-arg APP=realtime
 # Context must be the repository root.
 ARG NODE_VERSION=24
 

@@ -133,7 +133,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 **Test bắt buộc:** PostgreSQL persistence; duplicate event/retry; concurrent writes; DB rollback; synthetic meeting data; replay hết hạn và snapshot fallback; usage event không chứa PII/content, replay payload không rò vào log.
 
-**Dự kiến chạm:** `apps/extension/src/`, `apps/realtime/src/`, `apps/worker/src/`, `packages/db/src/schema.ts`, `packages/protocol/src/`, migration mới, tests realtime/worker/db.
+**Dự kiến chạm:** `apps/extension/src/`, `apps/realtime/src/`, `packages/db/src/schema.ts`, `packages/protocol/src/`, migration mới, tests realtime/db.
 
 **Quay lại:** feature flag tắt writer/API mới; giữ event rows để phân tích; không drop cột source key sau khi ghi.
 
@@ -314,7 +314,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - Viewer vẫn không yêu cầu đăng nhập, nhưng luôn yêu cầu PIN 6–12 chữ số hợp lệ của đúng cuộc họp để xem nội dung.
 - Liên kết chia sẻ còn hiệu lực của cuộc họp đã kết thúc hiển thị màn hình kết thúc ngay, không cần PIN; API trạng thái không trả tiêu đề, nội dung hoặc grant. Liên kết bị tắt, hết hạn, thiếu PIN hoặc không còn entitlement không tiết lộ trạng thái này. Nếu không kiểm tra được trạng thái, viewer báo lỗi và cho thử lại.
 - Sau khi PIN hợp lệ, server cấp quyền xem ngắn hạn, chỉ đọc, giới hạn theo meeting; PIN/access token không nằm trong URL hoặc log.
-- Tối đa một instance/một process realtime, kể cả khi rollout. Sau DB commit, realtime phát event qua SSE tới registry subscriber theo meeting trong bộ nhớ; không bổ sung Redis Pub/Sub, broker, worker hoặc service khác cho luồng này.
+- Tối đa một instance/một process realtime, kể cả khi rollout. Sau DB commit, realtime phát event qua SSE tới registry subscriber theo meeting trong bộ nhớ; không bổ sung Redis Pub/Sub, broker hoặc service khác cho luồng này.
 - Viewer nhận snapshot nhất quán cùng mốc sequence rồi event mới qua SSE; đăng ký subscriber trước snapshot và loại trùng theo sequence để không mất event ở ranh giới. SSE reconnect dùng `Last-Event-ID` để replay event chưa quá 24 giờ từ PostgreSQL; nếu event hết hạn hoặc không còn, gửi snapshot mới.
 - Khi event không phát được hoặc luồng mất tính liên tục, ngắt SSE để client reconnect và đồng bộ lại; giới hạn bộ nhớ/đệm của subscriber chậm. Extension/viewer tự reconnect sau service restart và hiển thị trạng thái kết nối.
 - Kiểm tra trạng thái/phiên/quyền từ DB định kỳ và trước khi phát nội dung để phát hiện meeting/share bị kết thúc hoặc thu hồi bởi API web, kể cả khi không có event mới; chốt khoảng thu hồi tối đa trước rollout. Lỗi kiểm tra phải ngừng cấp nội dung.

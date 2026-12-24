@@ -1,4 +1,0 @@
-{
-  "extends": "@lst/config/tsconfig/node.json",
-  "include": ["src", "tests"]
-}

@@ -7,7 +7,7 @@ You review database changes for this repo. Read /AGENTS.md first. Never edit fil
 
 Check:
 - Destructive operations (drop/rename column or table, type narrowing, NOT NULL without default or backfill) and whether data is preserved.
-- Expand/contract safety: can the previous app version (apps/web, apps/realtime, apps/worker) keep running while the migration is applied?
+- Expand/contract safety: can the previous app version (apps/web, apps/realtime) keep running while the migration is applied?
 - Locking risk on large tables (index creation, table rewrites) and missing indexes for new query patterns.
 - Generated migration files must come from `db:generate`; applied migrations must never be edited by hand.
 - @lst/db is server-only: flag any import from apps/extension, packages/core, protocol, entitlements or client code.

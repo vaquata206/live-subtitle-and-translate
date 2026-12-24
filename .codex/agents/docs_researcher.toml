@@ -1,5 +1,5 @@
 name = "docs_researcher"
-description = "Read-only documentation checker. Use to verify current APIs and version-specific behavior of Next.js 16, Tailwind v4, shadcn/ui, Fastify, ws, BullMQ, Drizzle, zod, Vitest, Playwright, Chrome MV3 before code is written."
+description = "Read-only documentation checker. Use to verify current APIs and version-specific behavior of Next.js 16, Tailwind v4, shadcn/ui, Fastify, ws, Drizzle, zod, Vitest, Playwright, Chrome MV3 before code is written."
 model_reasoning_effort = "medium"
 sandbox_mode = "read-only"
 developer_instructions = """

@@ -12,7 +12,6 @@ const commonWeb = [
   'APP_MEETINGS_V1_ENABLED',
   'NEXT_PUBLIC_APP_URL',
   'NEXT_PUBLIC_REALTIME_URL',
-  'REDIS_URL',
   'SMTP_URL',
   'LOG_LEVEL',
   'DEEPGRAM_API_KEY',
@@ -22,7 +21,6 @@ const commonWeb = [
 const keysByScope = {
   web: commonWeb,
   realtime: ['DATABASE_URL', 'AUTH_ROLE_ID_READ_ENABLED', 'HOST', 'LOG_LEVEL'],
-  worker: ['REDIS_URL'],
   db: ['DATABASE_URL', 'DATABASE_URL_UNPOOLED'],
 };
 

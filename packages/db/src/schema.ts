@@ -256,7 +256,7 @@ export const userFeatureOverrides = pgTable(
   (t) => [primaryKey({ columns: [t.userId, t.featureKey] })],
 );
 
-/** Aggregated usage per metered feature per period (e.g. '2026-11'). Hot counters live in Redis. */
+/** Aggregated usage per metered feature per period (e.g. '2026-11'). */
 export const usageCounters = pgTable(
   'usage_counters',
   {

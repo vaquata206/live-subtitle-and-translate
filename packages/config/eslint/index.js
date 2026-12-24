@@ -51,7 +51,7 @@ export function boundaries({ forbid = [] } = {}) {
         {
           patterns: [
             {
-              group: ['**/apps/**', '@lst/extension', '@lst/web', '@lst/realtime', '@lst/worker'],
+              group: ['**/apps/**', '@lst/extension', '@lst/web', '@lst/realtime'],
               message: 'Apps must not import other apps. Share code through packages/*.',
             },
             ...forbid.map((name) => ({

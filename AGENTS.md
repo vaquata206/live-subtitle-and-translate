@@ -5,7 +5,7 @@ Single source of truth for **every** AI coding agent (and human) working in this
 ## Product
 
 - **Chrome extension** (`apps/extension`): captures tab audio, live subtitles (Deepgram), translation, meeting minutes (LLM), DOCX export. Works fully offline/local without an account.
-- **Web platform**: `apps/web` (Next.js: landing, user dashboard `/app`, viewer `/m/[slug]`, system admin `/admin`, REST `/api/v1`), `apps/realtime` (WebSocket ingest from the extension + SSE fan-out to viewers), `apps/worker` (BullMQ jobs).
+- **Web platform**: `apps/web` (Next.js: landing, user dashboard `/app`, viewer `/m/[slug]`, system admin `/admin`, REST `/api/v1`), `apps/realtime` (WebSocket ingest from the extension + SSE fan-out to viewers).
 - UI language: Vietnamese first, English second. User-facing strings in Vietnamese; code, comments, commit messages, PR descriptions in English.
 
 ## Repository layout
@@ -14,7 +14,6 @@ Single source of truth for **every** AI coding agent (and human) working in this
 apps/extension   Chrome MV3 extension (Vite)        → Chrome Web Store zip
 apps/web         Next.js 16 App Router              → Docker (standalone)
 apps/realtime    Fastify + ws                       → Docker
-apps/worker      BullMQ                             → Docker
 packages/core          shared domain logic (types, transcript, minutes pipeline, DOCX, translators, summarizers)
 packages/protocol      versioned zod schemas for realtime + REST
 packages/entitlements  feature catalog + entitlement resolution/guards
@@ -28,16 +27,16 @@ Nested `AGENTS.md` files (`apps/extension/`, `apps/web/`, `packages/entitlements
 
 ## Commands (run from repo root; package manager is pnpm via corepack)
 
-| Task                                        | Command                                                                                        |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Install                                     | `corepack pnpm install`                                                                        |
-| Dev infra (Postgres, Redis, Mailpit, MinIO) | `corepack pnpm infra:up`                                                                       |
-| All checks                                  | `corepack pnpm turbo run lint typecheck test`                                                  |
-| Build everything                            | `corepack pnpm build`                                                                          |
-| One workspace                               | `corepack pnpm --filter @lst/<name> <script>` (e.g. `--filter @lst/extension test`)            |
-| DB migrations                               | `corepack pnpm --filter @lst/db db:generate` then `db:migrate`                                 |
-| Storybook                                   | `corepack pnpm --filter @lst/ui storybook`                                                     |
-| Extension zip                               | `corepack pnpm --filter @lst/extension build && corepack pnpm --filter @lst/extension package` |
+| Task                                 | Command                                                                                        |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| Install                              | `corepack pnpm install`                                                                        |
+| Dev infra (Postgres, Mailpit, MinIO) | `corepack pnpm infra:up`                                                                       |
+| All checks                           | `corepack pnpm turbo run lint typecheck test`                                                  |
+| Build everything                     | `corepack pnpm build`                                                                          |
+| One workspace                        | `corepack pnpm --filter @lst/<name> <script>` (e.g. `--filter @lst/extension test`)            |
+| DB migrations                        | `corepack pnpm --filter @lst/db db:generate` then `db:migrate`                                 |
+| Storybook                            | `corepack pnpm --filter @lst/ui storybook`                                                     |
+| Extension zip                        | `corepack pnpm --filter @lst/extension build && corepack pnpm --filter @lst/extension package` |
 
 ## How to work (all agents)
 
@@ -48,7 +47,7 @@ Nested `AGENTS.md` files (`apps/extension/`, `apps/web/`, `packages/entitlements
    - New behavior has tests; bug fixes have a regression test.
    - Entitlement/protocol/DB changes satisfy the non-negotiable rules below.
    - If a check cannot run in your environment (no Docker, no network, no secrets), say so explicitly. Never report success for something you did not run, and never disable, skip or weaken a test, lint rule or type check to make it pass.
-4. **Tests needing `infra:up`** (Postgres/Redis) may be unavailable in sandboxes. Prefer unit tests that run without infra; mark infra-dependent tests clearly.
+4. **Tests needing `infra:up`** (Postgres) may be unavailable in sandboxes. Prefer unit tests that run without infra; mark infra-dependent tests clearly.
 5. **Git**: work on a branch, never push to `main`, never force-push or rewrite shared history. Conventional Commits. PR descriptions: what changed, why, how it was tested, risks.
 
 ### Boundaries
@@ -62,7 +61,7 @@ Nested `AGENTS.md` files (`apps/extension/`, `apps/web/`, `packages/entitlements
 - Apps never import other apps. Share code through `packages/*`.
 - `apps/extension` may use only `core`, `protocol`, `entitlements`, `config`. **Never** `@lst/db`, `@lst/ui`, React or Next — server code or secrets must not end up in the extension bundle.
 - `packages/core`, `protocol`, `entitlements` are isomorphic: no Node-only or DOM-only APIs at module top level, no `chrome.*`.
-- `@lst/db` is server-only (`apps/web` server code, `apps/realtime`, `apps/worker`).
+- `@lst/db` is server-only (`apps/web` server code and `apps/realtime`).
 
 ## Non-negotiable rules
 

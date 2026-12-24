@@ -7,7 +7,6 @@ const normalize = (path) => (process.platform === 'win32' ? resolve(path).toLowe
 const scopes = new Map([
   [normalize(resolve(root, 'apps/web')), 'web'],
   [normalize(resolve(root, 'apps/realtime')), 'realtime'],
-  [normalize(resolve(root, 'apps/worker')), 'worker'],
   [normalize(resolve(root, 'packages/db')), 'db'],
 ]);
 const scope = scopes.get(normalize(process.cwd()));

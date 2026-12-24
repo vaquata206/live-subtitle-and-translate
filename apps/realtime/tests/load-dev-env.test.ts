@@ -47,11 +47,10 @@ describe('centralized local environment', () => {
     expect(runLoader('realtime', { REALTIME_PORT: '4100' }).PORT).toBe('4100');
   });
 
-  it('loads web and worker keys without exposing unrelated values', () => {
+  it('loads web keys without exposing unrelated values', () => {
     directory = mkdtempSync(join(tmpdir(), 'lst-realtime-env-'));
-    writeFileSync(join(directory, '.env.local'), 'DATABASE_URL=app\nREDIS_URL=redis\nAUTH_GOOGLE_SECRET=private\n');
-    expect(runLoader('web')).toEqual({ DATABASE_URL: 'app', AUTH_GOOGLE_SECRET: 'private', REDIS_URL: 'redis' });
-    expect(runLoader('worker')).toEqual({ REDIS_URL: 'redis' });
+    writeFileSync(join(directory, '.env.local'), 'DATABASE_URL=app\nREDIS_URL=unused\nAUTH_GOOGLE_SECRET=private\n');
+    expect(runLoader('web')).toEqual({ DATABASE_URL: 'app', AUTH_GOOGLE_SECRET: 'private' });
   });
 
   it('does not pair an externally selected database with a local direct URL', () => {
