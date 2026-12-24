@@ -11,7 +11,6 @@ import {
   connectPublisher,
   hasPublisher,
   publishEvent,
-  publishSpeakingSpeaker,
 } from '../src/background/publisher';
 import { publisherOutbox } from '../src/background/publisher-outbox';
 
@@ -35,7 +34,7 @@ let ackedSeq = 0;
 let autoAck = true;
 let shareRevision = 1;
 let closeAfterEnd = false;
-let legacyServer = false;
+let serverProtocol = 4;
 let localStorage: Record<string, unknown> = {};
 
 class FakeSocket extends EventTarget {
@@ -51,9 +50,8 @@ class FakeSocket extends EventTarget {
     const message = JSON.parse(data);
     if (failWrite) throw new Error('synthetic write failure');
     sent.push(message);
-    if (message.type === 'segment.interim') return;
     const response =
-      message.type === 'hello' && legacyServer && message.protocol === 3
+      message.type === 'hello' && message.protocol > serverProtocol
         ? { type: 'error', code: 'upgrade_required', message: 'Unsupported protocol', fatal: true }
         : message.type === 'hello' && rejectHello
           ? { type: 'error', code: 'forbidden', message: 'publishing not authorized', fatal: true }
@@ -62,8 +60,8 @@ class FakeSocket extends EventTarget {
                 type: 'welcome',
                 meetingId,
                 ackedSeq,
-                ...(legacyServer ? {} : { shareRevision }),
-                serverProtocol: legacyServer ? 2 : 3,
+                ...(serverProtocol < 3 ? {} : { shareRevision }),
+                serverProtocol,
               }
             : rejectEvent
               ? { type: 'error', code: 'forbidden', message: 'Denied', fatal: true }
@@ -96,7 +94,7 @@ describe('publisher consent and lifecycle', () => {
     autoAck = true;
     shareRevision = 1;
     closeAfterEnd = false;
-    legacyServer = false;
+    serverProtocol = 4;
     localStorage = {};
     notify.mockReset();
     vi.stubGlobal('WebSocket', FakeSocket);
@@ -168,12 +166,13 @@ describe('publisher consent and lifecycle', () => {
     await expect(
       connectPublisher(session, meetingId, 'synthetic-session-token', 'wss://realtime.example.test/v1/publish'),
     ).rejects.toThrow('Realtime: publishing not authorized');
+    expect(sent.map((event) => event.protocol)).toEqual([4]);
   });
 
-  it('falls back to protocol 2 for an older server', async () => {
-    legacyServer = true;
+  it.each([3, 2])('falls back to protocol %i for an older server', async (version) => {
+    serverProtocol = version;
     await connectPublisher(session, meetingId, 'synthetic', 'wss://example.test');
-    expect(sent.map((event) => event.protocol)).toEqual([3, 2]);
+    expect(sent.map((event) => event.protocol)).toEqual(version === 3 ? [4, 3] : [4, 3, 2]);
     await publishEvent(session.id, { type: 'speaker.rename', speaker: 0, name: 'Synthetic' });
     expect(sent.at(-1)).toMatchObject({ type: 'speaker.rename', seq: 1 });
   });
@@ -183,22 +182,6 @@ describe('publisher consent and lifecycle', () => {
     await connectPublisher({ ...session, publishSeq: 99 }, meetingId, 'synthetic', 'wss://example.test');
     await publishEvent(session.id, { type: 'meeting.end', endedAt: Date.now() });
     expect(sent[1]).toMatchObject({ type: 'meeting.end', seq: 8 });
-  });
-
-  it('sends an unsequenced speaker signal without interim content', async () => {
-    await connectPublisher(session, meetingId, 'synthetic', 'wss://example.test');
-    publishSpeakingSpeaker(session.id, 2);
-    expect(sent[1]).toEqual({ type: 'segment.interim', speaker: 2, text: '' });
-    await publishEvent(session.id, { type: 'meeting.end', endedAt: 123 });
-    expect(sent[2]).toMatchObject({ type: 'meeting.end', seq: 1 });
-  });
-
-  it('closes and reports a failed speaker-signal write', async () => {
-    await connectPublisher(session, meetingId, 'synthetic', 'wss://example.test');
-    failWrite = true;
-    expect(() => publishSpeakingSpeaker(session.id, 0)).toThrow('synthetic write failure');
-    expect(hasPublisher(session.id)).toBe(false);
-    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'PUBLISH_STATE', connected: false }));
   });
 
   it.each(['denial', 'write failure'])(

@@ -11,11 +11,10 @@ import { ViewerTimeline } from './viewer-timeline';
 
 /** Displays an authorized viewer session and preserves its content when the live stream ends. */
 export function ViewerSession({ initialContent }: { initialContent: SharedContent }) {
-  const { content, lifecycle, viewers, streamStatus, speakingSpeaker, error, reconnect } =
-    useViewerStream(initialContent);
+  const { content, lifecycle, viewers, streamStatus, error, reconnect } = useViewerStream(initialContent);
   const timeline = useViewerTimeline(content, lifecycle);
   const nameFor = (speaker: number | null) => viewerSpeakerName(content.speakers, speaker);
-  const speakerIndexes = viewerSpeakerIndexes(content, speakingSpeaker);
+  const speakerIndexes = viewerSpeakerIndexes(content);
   const statusText = {
     connecting: 'Đang kết nối…',
     live: 'Đang nhận nội dung trực tiếp',
@@ -64,7 +63,6 @@ export function ViewerSession({ initialContent }: { initialContent: SharedConten
               hostName={content.hostName}
               viewers={viewers}
               speakerIndexes={speakerIndexes}
-              speakingSpeaker={speakingSpeaker}
               nameFor={nameFor}
               summary={content.summary}
             />

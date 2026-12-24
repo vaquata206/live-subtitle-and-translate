@@ -256,13 +256,16 @@ export async function connectPublisher(
   realtimeUrl: string,
 ): Promise<void> {
   await closeActivePublisher();
-  let connectionResult: Awaited<ReturnType<typeof openPublisherSocket>>;
-  try {
-    connectionResult = await openPublisherSocket(session, meetingId, token, realtimeUrl, PROTOCOL_VERSION);
-  } catch (error) {
-    if (!(error instanceof ProtocolUpgradeRequired)) throw error;
-    connectionResult = await openPublisherSocket(session, meetingId, token, realtimeUrl, 2);
+  let connectionResult: Awaited<ReturnType<typeof openPublisherSocket>> | undefined;
+  for (let protocol = PROTOCOL_VERSION; protocol >= 2; protocol--) {
+    try {
+      connectionResult = await openPublisherSocket(session, meetingId, token, realtimeUrl, protocol);
+      break;
+    } catch (error) {
+      if (!(error instanceof ProtocolUpgradeRequired) || protocol === 2) throw error;
+    }
   }
+  if (!connectionResult) throw new Error('Không thể kết nối realtime.');
   const { socket, result } = connectionResult;
   try {
     await publisherOutbox.initialise(session.id, meetingId, result.shareRevision, result.ackedSeq);
@@ -337,18 +340,6 @@ export async function drainPublisher(sessionId: string): Promise<boolean> {
   pump(connection);
   await confirmed;
   return last.type === 'meeting.end';
-}
-
-/** Sends an ephemeral speaker signal without buffering or assigning a durable sequence. */
-export function publishSpeakingSpeaker(sessionId: string, speaker: number | null): void {
-  const connection = active;
-  if (!connection || connection.localId !== sessionId || connection.socket.readyState !== WebSocket.OPEN) return;
-  try {
-    connection.socket.send(JSON.stringify({ type: 'segment.interim', speaker, text: '' }));
-  } catch (error) {
-    failConnection(connection, error instanceof Error ? error : new Error('Không thể gửi trạng thái người nói.'));
-    throw error;
-  }
 }
 
 export function hasPublisher(sessionId: string): boolean {

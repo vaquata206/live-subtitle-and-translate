@@ -253,8 +253,13 @@ test('public viewer filters its timeline and displays meeting activity and statu
   );
   await page.addInitScript(() => {
     const fetchOriginal = window.fetch.bind(window);
+    const protocols: string[] = [];
+    Object.assign(window, { viewerProtocols: protocols });
     window.fetch = async (input, init) => {
       if (typeof input !== 'string' || !input.includes('/v1/viewer/')) return fetchOriginal(input, init);
+      const protocol = new URL(input).searchParams.get('protocol') ?? '';
+      protocols.push(protocol);
+      if (protocol !== '3') return Response.json({ error: 'invalid_query' }, { status: 400 });
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           Object.assign(window, {
@@ -277,6 +282,14 @@ test('public viewer filters its timeline and displays meeting activity and statu
   await expect(meetingInfo).toContainText('Chưa có dữ liệu');
   await expect(page.getByRole('region', { name: 'Tóm tắt & Biên bản' })).toContainText('Tóm tắt mẫu');
   await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, 'viewerPush'))).toBe('function');
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const protocols: string[] = Reflect.get(window, 'viewerProtocols');
+        return protocols.length > 0 && protocols.every((protocol) => protocol === '3');
+      }),
+    )
+    .toBe(true);
   await push({
     type: 'snapshot',
     meeting,
@@ -291,7 +304,7 @@ test('public viewer filters its timeline and displays meeting activity and statu
   await push({ type: 'summary', text: 'Tóm tắt mới', lang: 'vi' });
   await expect(page.getByRole('region', { name: 'Tóm tắt & Biên bản' })).toContainText('Tóm tắt mới');
   await push({ type: 'interim', speaker: 0, text: '' });
-  await expect(meetingInfo).toContainText('Đang nói');
+  await expect(meetingInfo).not.toContainText('Đang nói');
   await push({ type: 'speakers', names: { 0: '', 1: 'Synthetic second speaker' } });
   await expect(meetingInfo).toContainText('Speaker 1');
   await expect(meetingInfo.getByRole('listitem')).toHaveCount(2);
@@ -322,9 +335,7 @@ test('public viewer filters its timeline and displays meeting activity and statu
   await page.getByLabel('Tìm nội dung').fill('');
   await page.getByLabel('Người nói', { exact: true }).selectOption('all');
   await push({ type: 'interim', speaker: 0, text: '' });
-  await expect(meetingInfo).toContainText('Đang nói');
-  await expect(meetingInfo).not.toContainText('Đang nói', { timeout: 5000 });
-  await push({ type: 'interim', speaker: 0, text: '' });
+  await expect(meetingInfo).not.toContainText('Đang nói');
   await push({ type: 'share.lifecycle', action: 'paused', revision: 1, at: 1, afterSeq: 1 });
   await expect(page.getByRole('status')).toContainText('Chia sẻ đã tạm dừng');
   await push({ type: 'interim', speaker: 0, text: '' });
@@ -344,7 +355,7 @@ test('public viewer filters its timeline and displays meeting activity and statu
   await expect(page.getByRole('heading', { name: 'Hoạt động chia sẻ' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Người đang nói' })).toHaveCount(0);
   await push({ type: 'interim', speaker: 0, text: '' });
-  await expect(meetingInfo).toContainText('Đang nói');
+  await expect(meetingInfo).not.toContainText('Đang nói');
   await page.evaluate(() => {
     for (let index = 0; index < 30; index++) {
       Reflect.get(

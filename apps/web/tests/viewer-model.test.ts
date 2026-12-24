@@ -41,7 +41,7 @@ describe('viewer timeline model', () => {
       grantExpiresAt: '',
     };
 
-    expect(viewerSpeakerIndexes(content, 1)).toEqual([0, 1, 2]);
+    expect(viewerSpeakerIndexes(content)).toEqual([0, 2]);
     expect(viewerSpeakerName(content.speakers, 0)).toBe('Alex');
     expect(viewerSpeakerName(content.speakers, 2)).toBe('Speaker 3');
     expect(viewerSpeakerName(content.speakers, null)).toBe('Người nói chưa xác định');

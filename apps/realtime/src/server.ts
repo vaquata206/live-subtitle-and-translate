@@ -172,35 +172,6 @@ export async function buildServer({
     let session: PublishSession | null = null;
     let handshaking = false;
     let ending = false;
-    let interimRevision = 0;
-    let pendingInterim: { speaker: number | null; revision: number } | undefined;
-    let checkingInterim = false;
-    const processInterim = (current: PublishSession) => {
-      if (checkingInterim) return;
-      checkingInterim = true;
-      void (async () => {
-        while (pendingInterim && !stopped) {
-          const interim = pendingInterim;
-          pendingInterim = undefined;
-          // Interim signals carry no content or durable writes; coalesce them outside the ordered write queue.
-          await withTimeout(deps.validateSession(current));
-          if (stopped) return;
-          if (interim.revision !== interimRevision) continue;
-          fanoutViewer(
-            current.meetingId,
-            { type: 'interim', speaker: interim.speaker, text: '' },
-            undefined,
-            current,
-            () => !stopped && interim.revision === interimRevision,
-          );
-        }
-      })()
-        .catch(failOperation)
-        .finally(() => {
-          checkingInterim = false;
-          if (pendingInterim && !stopped) processInterim(current);
-        });
-    };
     // Admission and persistence have separate ordered queues so committed writes do not block live delivery.
     let admission: Promise<void> = Promise.resolve();
     let writes: Promise<void> = Promise.resolve();
@@ -281,16 +252,9 @@ export async function buildServer({
       if (!session) return fail('unauthorized', 'send hello first');
       const current = session;
       if (ending) return;
-      if (msg.type === 'segment.interim') {
-        pendingInterim = { speaker: msg.speaker, revision: ++interimRevision };
-        processInterim(current);
-        return;
-      }
-      if (msg.type === 'segment.final' || msg.type === 'meeting.end') {
-        if (msg.type === 'meeting.end') ending = true;
-        interimRevision++;
-        pendingInterim = undefined;
-      }
+      // Installed older extensions may still send this retired, unsequenced frame.
+      if (msg.type === 'segment.interim') return;
+      if (msg.type === 'meeting.end') ending = true;
       const replay = msg.seq <= current.ackedSeq;
       if (!replay && msg.seq !== receivedSeq + 1) return fail('invalid_message', 'event sequence gap');
       if (!replay) receivedSeq = msg.seq;
@@ -386,8 +350,6 @@ export async function buildServer({
     let pending = 0;
     let queue = Promise.resolve();
     let replayedThrough = 0;
-    let pendingSignal: { data: unknown; publisher: PublishSession; isCurrent?: () => boolean } | undefined;
-    let checkingSignal = false;
     let pendingCount: number | undefined;
     let checkingCount = false;
     let finishSync!: () => void;
@@ -442,45 +404,6 @@ export async function buildServer({
           if (pendingCount !== undefined && !closed) processCount();
         });
     };
-    const processSignal = () => {
-      if (checkingSignal) return;
-      checkingSignal = true;
-      void (async () => {
-        await synced;
-        while (pendingSignal && !closed) {
-          const signal = pendingSignal;
-          pendingSignal = undefined;
-          if (signal.isCurrent && !signal.isCurrent()) continue;
-          if (!(await viewerAllowed())) {
-            await endOrClose();
-            return;
-          }
-          // Connection-authorized publishers were already checked once before fan-out.
-          if (signal.publisher.authorizationMode !== 'connection') {
-            try {
-              await withViewerTimeout(deps.validateSession(signal.publisher));
-            } catch (error) {
-              if (error instanceof PublishDeniedError || (error instanceof Error && error.name === 'EntitlementError'))
-                continue;
-              throw error;
-            }
-          }
-          if (closed || !(await viewerAllowed())) {
-            await endOrClose();
-            return;
-          }
-          if (!signal.isCurrent || signal.isCurrent()) send('message', signal.data);
-        }
-      })()
-        .catch(() => {
-          req.log.error({ code: 'VIEWER_FANOUT_FAILED' }, 'viewer event delivery failed');
-          close();
-        })
-        .finally(() => {
-          checkingSignal = false;
-          if (pendingSignal && !closed) processSignal();
-        });
-    };
     const subscriber: ViewerSubscriber = {
       updateCount(count) {
         pendingCount = count;
@@ -489,11 +412,6 @@ export async function buildServer({
       enqueue(data, id, publisher, isCurrent, preview, legacyOnly) {
         if (closed) return;
         if ((preview && !fastDelivery) || (legacyOnly && fastDelivery)) return;
-        if (publisher && !preview) {
-          pendingSignal = { data, publisher, isCurrent };
-          processSignal();
-          return;
-        }
         if (++pending > 64) {
           close();
           return;

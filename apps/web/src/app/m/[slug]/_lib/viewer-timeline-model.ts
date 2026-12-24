@@ -69,15 +69,11 @@ export function viewerSpeakerName(speakers: SharedContent['speakers'], speaker: 
     : speakers?.[speaker]?.trim() || speakerLabel({ speakerNames: {} }, speaker);
 }
 
-/** Includes named, captioned, and currently speaking participants exactly once. */
-export function viewerSpeakerIndexes(
-  content: Pick<SharedContent, 'segments' | 'speakers'>,
-  speakingSpeaker: number | null,
-) {
+/** Includes named and captioned participants exactly once. */
+export function viewerSpeakerIndexes(content: Pick<SharedContent, 'segments' | 'speakers'>) {
   return Array.from(
     new Set([
       ...content.segments.flatMap((segment) => (segment.speaker === null ? [] : [segment.speaker])),
-      ...(speakingSpeaker === null ? [] : [speakingSpeaker]),
       ...Object.keys(content.speakers ?? {})
         .map(Number)
         .filter((index) => Number.isInteger(index) && index >= 0 && index <= 99),

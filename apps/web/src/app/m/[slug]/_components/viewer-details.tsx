@@ -7,14 +7,12 @@ export function ViewerDetails({
   hostName,
   viewers,
   speakerIndexes,
-  speakingSpeaker,
   nameFor,
   summary,
 }: {
   hostName: SharedContent['hostName'];
   viewers: number | null;
   speakerIndexes: readonly number[];
-  speakingSpeaker: number | null;
   nameFor: (speaker: number | null) => string;
   summary: SharedContent['summary'];
 }) {
@@ -46,9 +44,8 @@ export function ViewerDetails({
           <ul aria-label="Danh sách người nói" className="mt-4 flex flex-wrap gap-2 border-t pt-4 text-sm">
             {speakerIndexes.map((speaker) => (
               <li key={speaker} className="max-w-full">
-                <Badge variant={speaker === speakingSpeaker ? 'live' : 'secondary'} className="max-w-full">
+                <Badge variant="secondary" className="max-w-full">
                   <span className="truncate">{nameFor(speaker)}</span>
-                  {speaker === speakingSpeaker ? <span className="shrink-0">· Đang nói</span> : null}
                 </Badge>
               </li>
             ))}

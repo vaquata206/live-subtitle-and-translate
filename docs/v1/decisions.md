@@ -246,14 +246,14 @@ SSE/fan-out/replay trong kiến trúc đích bên trên thuộc PR 11, chưa đ�
    cùng cờ `AUTH_ROLE_ID_READ_ENABLED` như web, admin baseline và override chưa hết hạn;
    user/role không hợp lệ bị từ chối. Luôn yêu cầu cả `publish.live` và `share.pin_link`.
 3. Event được xử lý tuần tự theo từng socket. Kiểm tra lại phiên, owner, meeting live,
-   share enabled/chưa hết hạn và entitlement trước event, kể cả duplicate/interim; khi idle
+   share enabled/chưa hết hạn và entitlement trước event có sequence, kể cả duplicate; khi idle
    kiểm tra mỗi 5 giây. DB lỗi/timeout thì fail closed, không chờ event kế tiếp để thu hồi.
    Trong transaction, khóa hàng meeting để tuần tự hóa các writer.
    Sequence đã ghi chỉ được ACK lại nếu nhận dạng event trùng; sequence bị hổng, trùng khác nội dung
    hoặc không có dữ liệu đối chiếu làm rollback và đóng socket. Sau đó client cần kết nối lại để lấy
    `lastSeq` chuẩn; event cũ trước migration không có dữ liệu đối chiếu và không được ACK mù.
    Nội dung, nhận dạng event và `lastSeq` commit cùng nhau, chỉ sau đó mới cập nhật sequence trong bộ nhớ
-   và ACK. Interim không lưu bền và không ACK.
+   và ACK. Từ protocol 4, tín hiệu interim cũ được bỏ qua, không lưu, ACK hoặc phát đến viewer.
    Segment đổi offset giây thành mili giây; translation, speaker và summary dùng upsert theo khóa tương ứng.
 4. Denial hoặc lỗi kiểm tra trả lỗi fatal và đóng socket; event đã xếp hàng không được tiếp tục
    ghi sau khi kết nối bị deny. `meeting.end` được commit, ACK rồi đóng kết nối.

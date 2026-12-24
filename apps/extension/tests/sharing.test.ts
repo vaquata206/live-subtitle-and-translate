@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
   connect: vi.fn(),
   drain: vi.fn(),
   publish: vi.fn(),
-  speaking: vi.fn(),
   close: vi.fn(),
   hasPublisher: vi.fn(),
   canQueuePublisher: vi.fn(),
@@ -24,7 +23,6 @@ vi.mock('../src/background/publisher', () => ({
   connectPublisher: mocks.connect,
   drainPublisher: mocks.drain,
   publishEvent: mocks.publish,
-  publishSpeakingSpeaker: mocks.speaking,
   hasPublisher: mocks.hasPublisher,
   canQueuePublisher: mocks.canQueuePublisher,
   closePublisher: mocks.close,
@@ -188,7 +186,7 @@ describe('explicit sharing service worker flow', () => {
     );
   });
 
-  it('only forwards speaker signals and names after consent and each resume boundary', async () => {
+  it('keeps interim captions local and publishes speaker names only with eligible final captions', async () => {
     session.speakerNames = { 0: 'Synthetic speaker' };
     const interim = (start: number) =>
       event({
@@ -197,14 +195,23 @@ describe('explicit sharing service worker flow', () => {
         segment: { id: 'interim', speaker: 0, text: 'synthetic local interim', start, end: start + 1, isFinal: false },
       });
 
+    const final = (start: number) =>
+      event({
+        type: 'SEGMENT_FINAL',
+        sessionId: session.id,
+        segment: { id: `final-${start}`, speaker: 0, text: 'synthetic final', start, end: start + 1, isFinal: true },
+      });
+
     await interim(1000);
-    expect(mocks.speaking).not.toHaveBeenCalled();
+    expect(mocks.publish).not.toHaveBeenCalled();
     await request({ type: 'SHARE_MEETING', sessionId: session.id });
     await interim(0);
-    expect(mocks.speaking).not.toHaveBeenCalled();
     await interim(1000);
     await interim(1001);
-    expect(mocks.speaking).toHaveBeenCalledWith(session.id, 0);
+    expect(mocks.publish).not.toHaveBeenCalled();
+    await final(0);
+    expect(mocks.publish).not.toHaveBeenCalled();
+    await final(1000);
     expect(mocks.publish.mock.calls.filter((call) => call[1].type === 'speaker.rename')).toEqual([
       [session.id, { type: 'speaker.rename', speaker: 0, name: 'Synthetic speaker' }],
     ]);
@@ -212,17 +219,18 @@ describe('explicit sharing service worker flow', () => {
     storage[`share:${session.id}`] = { ...(storage[`share:${session.id}`] as object), revision: 1 };
     fetchMock.mockResolvedValueOnce(Response.json({ status: 'paused', revision: 2 }));
     await request({ type: 'PAUSE_SHARE', sessionId: session.id });
-    mocks.speaking.mockClear();
+    mocks.publish.mockClear();
     await interim(1000);
-    expect(mocks.speaking).not.toHaveBeenCalled();
+    expect(mocks.publish).not.toHaveBeenCalled();
     await request({ type: 'RENAME_SPEAKER', sessionId: session.id, speaker: 0, name: '' });
 
     fetchMock.mockResolvedValueOnce(Response.json({ status: 'active', revision: 3 }));
     await request({ type: 'RESUME_SHARE', sessionId: session.id });
     await interim(0);
-    expect(mocks.speaking).not.toHaveBeenCalled();
     await interim(1000);
-    expect(mocks.speaking).toHaveBeenCalledOnce();
+    await final(0);
+    expect(mocks.publish).not.toHaveBeenCalled();
+    await final(1000);
     expect(mocks.publish).toHaveBeenCalledWith(session.id, { type: 'speaker.rename', speaker: 0, name: '' });
   });
 
@@ -257,9 +265,9 @@ describe('explicit sharing service worker flow', () => {
     session.speakerNames = { 0: 'x'.repeat(79) + '😀' };
     await request({ type: 'SHARE_MEETING', sessionId: session.id });
     await event({
-      type: 'SEGMENT_INTERIM',
+      type: 'SEGMENT_FINAL',
       sessionId: session.id,
-      segment: { id: 'interim', speaker: 0, text: 'synthetic', start: 1000, end: 1001, isFinal: false },
+      segment: { id: 'final', speaker: 0, text: 'synthetic', start: 1000, end: 1001, isFinal: true },
     });
     expect(mocks.publish).toHaveBeenCalledWith(session.id, {
       type: 'speaker.rename',

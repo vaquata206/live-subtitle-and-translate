@@ -28,7 +28,6 @@ import {
   hasPublisher,
   canQueuePublisher,
   publishEvent,
-  publishSpeakingSpeaker,
 } from './publisher';
 
 const STATE_KEY = 'captureState';
@@ -847,42 +846,6 @@ async function handleEvent(ev: BroadcastEvent): Promise<void> {
         if (isActive(state)) await stopCapture(ev.status, ev.message);
       } else if (isActive(state)) {
         await setState({ status: ev.status, message: ev.message });
-      }
-      return;
-    }
-    case 'SEGMENT_INTERIM': {
-      const generation = publishGeneration;
-      if (
-        sharing ||
-        controlling ||
-        stopping ||
-        signingOut ||
-        !hasPublisher(ev.sessionId) ||
-        ev.segment.start < publishFromSeconds
-      )
-        return;
-      // Only the speaker index crosses the wire; interim transcript text stays local.
-      publishSpeakingSpeaker(ev.sessionId, ev.segment.text ? ev.segment.speaker : null);
-      if (ev.segment.speaker !== null) {
-        if (speakerNamesGeneration !== generation) {
-          publishedSpeakerNames.clear();
-          speakerNamesGeneration = generation;
-        }
-        if (!publishedSpeakerNames.has(ev.segment.speaker)) {
-          publishedSpeakerNames.set(ev.segment.speaker, null);
-          const session = await sessionStore.get(ev.sessionId);
-          if (
-            session &&
-            generation === publishGeneration &&
-            publishedSpeakerNames.get(ev.segment.speaker) === null &&
-            !sharing &&
-            !controlling &&
-            !stopping &&
-            !signingOut &&
-            hasPublisher(ev.sessionId)
-          )
-            publishSpeakerName(session, ev.segment.speaker, generation);
-        }
       }
       return;
     }

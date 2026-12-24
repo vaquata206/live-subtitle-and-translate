@@ -459,7 +459,7 @@ describe('realtime publish endpoint', () => {
     }
   });
 
-  it('delivers names and ephemeral speaker identity, then stops on grant revocation', async () => {
+  it('delivers names and captions, then stops on grant revocation', async () => {
     const { deps } = fakeDeps();
     let authorized = true;
     deps.validateViewerGrant = async () => authorized;
@@ -480,10 +480,11 @@ describe('realtime publish endpoint', () => {
       publisher.send({ type: 'speaker.rename', seq: 3, speaker: 0, name: 'Updated' });
       await publisher.next((message) => message.type === 'ack');
       expect(await viewer.next()).toEqual({ type: 'speakers', names: { 0: 'Updated' } });
-      publisher.send({ type: 'segment.interim', speaker: 0, text: 'synthetic local text' });
-      expect(await viewer.next()).toEqual({ type: 'interim', speaker: 0, text: '' });
+      publisher.send(final(4));
+      await publisher.next((message) => message.type === 'ack');
+      expect(await viewer.next()).toMatchObject({ type: 'segment', segment: { id: 's4' } });
       authorized = false;
-      publisher.send({ type: 'segment.interim', speaker: 0, text: 'synthetic local text' });
+      publisher.send(final(5));
       expect(await viewer.next()).toBeNull();
     } finally {
       viewer.abort();
@@ -491,40 +492,31 @@ describe('realtime publish endpoint', () => {
     }
   });
 
-  it('drops a queued speaker signal if its publisher is paused before delivery', async () => {
-    const { deps } = fakeDeps();
-    let validations = 0;
-    let confirmPause!: () => void;
-    const paused = new Promise<void>((resolve) => {
-      confirmPause = resolve;
-    });
-    deps.validateViewerGrant = async () => true;
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
-    deps.validateSession = async () => {
-      validations++;
-      if (validations === 2) {
-        confirmPause();
-        throw new PublishDeniedError();
+  it.each([1, 2, 3, 4])(
+    'ignores legacy speaker signals on protocol %i without interrupting captions',
+    async (protocol) => {
+      const { deps, stored } = fakeDeps();
+      deps.validateViewerGrant = async () => true;
+      deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+      const url = await start(deps);
+      const viewer = await openViewer(url);
+      const publisher = connect(url);
+      try {
+        await viewer.next();
+        await publisher.open;
+        publisher.send(hello({ protocol }));
+        await publisher.next();
+        publisher.send({ type: 'segment.interim', speaker: 0, text: 'synthetic local text' });
+        publisher.send(final(3));
+        expect(await publisher.next()).toEqual({ type: 'ack', seq: 3 });
+        expect(await viewer.next()).toMatchObject({ type: 'segment', segment: { id: 's3' } });
+        expect(stored).toEqual([final(3)]);
+      } finally {
+        viewer.abort();
+        publisher.ws.close();
       }
-    };
-    const url = await start(deps);
-    const viewer = await openViewer(url);
-    const publisher = connect(url);
-    try {
-      await viewer.next();
-      await publisher.open;
-      publisher.send(hello());
-      await publisher.next();
-      publisher.send({ type: 'segment.interim', speaker: 0, text: '' });
-      await paused;
-      publisher.send({ type: 'speaker.rename', seq: 3, speaker: 0, name: 'Updated' });
-      await publisher.next((message) => message.type === 'ack');
-      expect(await viewer.next()).toEqual({ type: 'speakers', names: { 0: 'Updated' } });
-    } finally {
-      viewer.abort();
-      publisher.ws.close();
-    }
-  });
+    },
+  );
 
   it('orders snapshot and replay before queued names without delivering the same rename twice', async () => {
     const { deps } = fakeDeps();
@@ -583,100 +575,9 @@ describe('realtime publish endpoint', () => {
       publisher.send(hello());
       await publisher.next();
       block = true;
-      publisher.send({ type: 'segment.interim', speaker: 0, text: '' });
+      publisher.send(final(3));
       expect(await viewer.next()).toBeNull();
     } finally {
-      viewer.abort();
-      publisher.ws.close();
-    }
-  });
-
-  it('does not delay a final caption behind a slow transient speaker validation', async () => {
-    const { deps } = fakeDeps();
-    let release!: () => void;
-    let started!: () => void;
-    const waiting = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const validating = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    let checks = 0;
-    deps.validateSession = async () => {
-      if (++checks === 1) {
-        started();
-        await waiting;
-      }
-    };
-    const publisher = connect(await start(deps));
-    try {
-      await publisher.open;
-      publisher.send(hello());
-      await publisher.next();
-      publisher.send({ type: 'segment.interim', speaker: 0, text: '' });
-      await validating;
-      for (let index = 0; index < 20; index++)
-        publisher.send({ type: 'segment.interim', speaker: 0, text: 'synthetic local text' });
-      publisher.send(final(3));
-      const ack = await Promise.race([
-        publisher.next((message) => message.type === 'ack'),
-        new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('final was blocked')), 500)),
-      ]);
-      expect(ack).toEqual({ type: 'ack', seq: 3 });
-      expect(checks).toBe(2);
-    } finally {
-      release();
-      publisher.ws.close();
-    }
-  });
-
-  it('does not delay viewer captions behind a slow transient speaker authorization', async () => {
-    const { deps } = fakeDeps();
-    let release!: () => void;
-    let started!: () => void;
-    const waiting = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const validating = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    let block = false;
-    deps.validateViewerGrant = async () => {
-      if (block) {
-        block = false;
-        started();
-        await waiting;
-      }
-      return true;
-    };
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
-    const url = await start(deps);
-    const viewer = await openViewer(url, true);
-    const publisher = connect(url);
-    try {
-      await viewer.next();
-      expect(await viewer.next()).toEqual({ type: 'viewers', count: 1 });
-      await publisher.open;
-      publisher.send(hello());
-      await publisher.next();
-      block = true;
-      publisher.send({ type: 'segment.interim', speaker: 0, text: '' });
-      await validating;
-      publisher.send(final(3));
-      await publisher.next((message) => message.type === 'ack');
-      const event = await Promise.race([
-        viewer.next(),
-        new Promise<never>((_resolve, reject) =>
-          setTimeout(() => reject(new Error('viewer caption was blocked')), 500),
-        ),
-      ]);
-      expect(event).toMatchObject({ type: 'segment', segment: { id: 's3' } });
-      release();
-      publisher.send({ type: 'speaker.rename', seq: 4, speaker: 0, name: 'Updated' });
-      await publisher.next((message) => message.type === 'ack');
-      expect(await viewer.next()).toEqual({ type: 'speakers', names: { 0: 'Updated' } });
-    } finally {
-      release();
       viewer.abort();
       publisher.ws.close();
     }
@@ -736,7 +637,7 @@ describe('realtime publish endpoint', () => {
     expect(await c.next()).toMatchObject({ type: 'error', code: 'unauthorized' });
   });
 
-  it.each([1, 2])('continues accepting legacy protocol %s', async (protocol) => {
+  it.each([1, 2, 3])('continues accepting legacy protocol %s', async (protocol) => {
     const { deps } = fakeDeps();
     const c = connect(await start(deps));
     await c.open;
@@ -788,7 +689,6 @@ describe('realtime publish endpoint', () => {
 
   it.each([
     ['duplicate', final(2)],
-    ['interim', { type: 'segment.interim', speaker: 0, text: 'synthetic' }],
     ['new event', final(3)],
   ])('revalidates %s and closes without storing or acknowledging after revocation', async (_label, event) => {
     const { deps, stored } = fakeDeps();

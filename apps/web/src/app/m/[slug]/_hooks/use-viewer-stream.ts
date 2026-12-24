@@ -1,6 +1,6 @@
 'use client';
 
-import { PROTOCOL_VERSION, ViewerEvent } from '@lst/protocol';
+import { VIEWER_STREAM_PROTOCOL_VERSION, ViewerEvent } from '@lst/protocol';
 import { useEffect, useState } from 'react';
 import type { LifecycleEvent, SharedContent, ViewerStreamStatus } from '../_lib/viewer-types';
 
@@ -10,7 +10,6 @@ export function useViewerStream(initialContent: SharedContent) {
   const [lifecycle, setLifecycle] = useState<LifecycleEvent[]>([]);
   const [viewers, setViewers] = useState<number | null>(null);
   const [streamStatus, setStreamStatus] = useState<ViewerStreamStatus>('connecting');
-  const [speakingSpeaker, setSpeakingSpeaker] = useState<number | null>(null);
   const [streamAttempt, setStreamAttempt] = useState(0);
   const [error, setError] = useState('');
   const grantToken = content.grantToken;
@@ -21,17 +20,11 @@ export function useViewerStream(initialContent: SharedContent) {
     const controller = new AbortController();
     const configured = process.env.NEXT_PUBLIC_REALTIME_URL ?? 'ws://localhost:4000';
     const base = configured.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/$/, '');
-    const url = `${base}/v1/viewer/${encodeURIComponent(meetingId)}/stream?protocol=${PROTOCOL_VERSION}`;
-    let speakingTimer: ReturnType<typeof setTimeout> | undefined;
+    const url = `${base}/v1/viewer/${encodeURIComponent(meetingId)}/stream?protocol=${VIEWER_STREAM_PROTOCOL_VERSION}`;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retries = 0;
     let connectedAt = 0;
-    let active = false;
     let ended = false;
-    const clearSpeaking = () => {
-      if (speakingTimer) clearTimeout(speakingTimer);
-      setSpeakingSpeaker(null);
-    };
     const retry = () => {
       if (controller.signal.aborted || ended) return;
       if (connectedAt && Date.now() - connectedAt >= 30_000) retries = 0;
@@ -85,9 +78,8 @@ export function useViewerStream(initialContent: SharedContent) {
                 translations: payload.translations,
               }));
               ended = payload.meeting.status === 'ended';
-              active = !ended && payload.shareStatus !== 'paused';
+              const active = !ended && payload.shareStatus !== 'paused';
               setStreamStatus(ended ? 'ended' : active ? 'live' : 'paused');
-              if (!active) clearSpeaking();
             } else if (payload.type === 'segment') {
               const segment = {
                 ...payload.segment,
@@ -104,7 +96,6 @@ export function useViewerStream(initialContent: SharedContent) {
                   },
                 ].sort((a, b) => a.startMs - b.startMs),
               }));
-              clearSpeaking();
             } else if (payload.type === 'translation') {
               setContent((current) => ({
                 ...current,
@@ -123,38 +114,26 @@ export function useViewerStream(initialContent: SharedContent) {
                 ...current,
                 speakers: { ...current.speakers, ...payload.names },
               }));
-            } else if (payload.type === 'interim') {
-              clearSpeaking();
-              if (active && payload.speaker !== null) {
-                setSpeakingSpeaker(payload.speaker);
-                speakingTimer = setTimeout(clearSpeaking, 3_000);
-              }
             } else if (payload.type === 'share.lifecycle') {
               setLifecycle((items) =>
                 items.some((item) => item.revision === payload.revision) ? items : [...items, payload],
               );
-              active = payload.action === 'resumed' && !ended;
               if (!ended) setStreamStatus(payload.action === 'paused' ? 'paused' : 'live');
-              if (payload.action === 'paused') clearSpeaking();
             } else if (payload.type === 'status') {
               ended = payload.status === 'ended';
-              active = payload.status === 'live';
               setStreamStatus(payload.status === 'ended' ? 'ended' : payload.status === 'paused' ? 'paused' : 'live');
-              if (payload.status !== 'live') clearSpeaking();
             } else if (payload.type === 'viewers') {
               setViewers(payload.count);
             }
           }
         }
         if (!controller.signal.aborted) {
-          clearSpeaking();
           setViewers(null);
           setStreamStatus(ended ? 'ended' : 'disconnected');
           retry();
         }
       } catch {
         if (!controller.signal.aborted) {
-          clearSpeaking();
           setViewers(null);
           setStreamStatus(ended ? 'ended' : 'disconnected');
           if (!ended) {
@@ -168,7 +147,6 @@ export function useViewerStream(initialContent: SharedContent) {
     void connect();
     return () => {
       controller.abort();
-      if (speakingTimer) clearTimeout(speakingTimer);
       if (retryTimer) clearTimeout(retryTimer);
     };
   }, [grantToken, meetingId, streamAttempt]);
@@ -178,5 +156,5 @@ export function useViewerStream(initialContent: SharedContent) {
     setStreamAttempt((value) => value + 1);
   }
 
-  return { content, lifecycle, viewers, streamStatus, speakingSpeaker, error, reconnect };
+  return { content, lifecycle, viewers, streamStatus, error, reconnect };
 }

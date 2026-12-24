@@ -66,7 +66,7 @@ describe('publisher messages', () => {
     expect(parsePublisherMessage(JSON.stringify({ type: 'meeting.end', seq: -1, endedAt: 1 })).ok).toBe(false);
   });
 
-  it('interim events need no seq', () => {
+  it('accepts unsequenced legacy interim frames for compatibility', () => {
     expect(parsePublisherMessage(JSON.stringify({ type: 'segment.interim', speaker: null, text: 'hel' })).ok).toBe(
       true,
     );
@@ -141,7 +141,7 @@ describe('server and viewer messages', () => {
     expect(ViewerEvent.safeParse({ ...event, action: 'ended' }).success).toBe(false);
   });
 
-  it.each([1, 2])('continues accepting publisher hello frames for protocol %i', (protocol) => {
+  it.each([1, 2, 3, 4])('continues accepting publisher hello frames for protocol %i', (protocol) => {
     expect(isProtocolSupported(protocol)).toBe(true);
     expect(
       parsePublisherMessage(
@@ -160,7 +160,8 @@ describe('server and viewer messages', () => {
   it('accepts legacy viewer requests and supported versioned streams', () => {
     expect(ViewerStreamQuery.parse({})).toEqual({});
     expect(ViewerStreamQuery.parse({ protocol: '3' })).toEqual({ protocol: 3 });
-    expect(ViewerStreamQuery.safeParse({ protocol: '4' }).success).toBe(false);
+    expect(ViewerStreamQuery.parse({ protocol: '4' })).toEqual({ protocol: 4 });
+    expect(ViewerStreamQuery.safeParse({ protocol: '5' }).success).toBe(false);
     expect(ViewerStreamQuery.safeParse({ protocol: 'invalid' }).success).toBe(false);
   });
 });

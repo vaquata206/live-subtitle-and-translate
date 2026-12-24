@@ -5,7 +5,9 @@ import { z } from 'zod';
  * Bump PROTOCOL_VERSION on breaking changes; the server must accept MIN_SUPPORTED_PROTOCOL..PROTOCOL_VERSION
  * because installed extensions update later than the server.
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
+/** Viewer delivery semantics are unchanged since protocol 3, including against older servers. */
+export const VIEWER_STREAM_PROTOCOL_VERSION = 3;
 export const MIN_SUPPORTED_PROTOCOL = 1;
 
 export const LIMITS = {
@@ -71,7 +73,7 @@ export const SegmentTranslationEvent = z.object({
   text: z.string().max(LIMITS.segmentTextMax * 2),
 });
 
-/** Interim (not yet final) text: not persisted, not sequenced, may be dropped under load. */
+/** Legacy publisher frame accepted for compatibility and ignored by current servers. */
 export const SegmentInterimEvent = z.object({
   type: z.literal('segment.interim'),
   speaker: z.number().int().min(0).max(99).nullable(),
@@ -217,6 +219,7 @@ export const ViewerEvent = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('segment'), seq: seq.optional(), segment: SegmentFinalEvent.shape.segment }),
   z.object({ type: z.literal('translation'), id: segmentId, lang: langCode, text: z.string() }),
+  // Older realtime servers can still send this frame to updated viewers.
   z.object({ type: z.literal('interim'), speaker: z.number().int().nullable(), text: z.string() }),
   z.object({ type: z.literal('speakers'), names: z.record(z.string(), z.string()) }),
   z.object({ type: z.literal('summary'), text: z.string(), lang: langCode }),
