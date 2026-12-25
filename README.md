@@ -47,7 +47,7 @@ Quản lý cấu hình phát triển trong `.env.local` ở gốc (không commit
 
 | Thành phần                   | File local / cách nạp                     | Biến chính                                                                                              |
 | ---------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Web (`dev`, `build`)         | `.env.local` gốc qua loader               | `DATABASE_URL`, các biến web được liệt kê bên dưới, `LOG_LEVEL`, `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`   |
+| Web (`dev`, `build`)         | `.env.local` gốc qua loader               | `DATABASE_URL`, các biến web được liệt kê bên dưới, `LOG_LEVEL`                                         |
 | Realtime (`dev`)             | `.env.local` gốc qua loader               | `DATABASE_URL`, `AUTH_ROLE_ID_READ_ENABLED`, `HOST`, `REALTIME_PORT` (ánh xạ thành `PORT`), `LOG_LEVEL` |
 | Migration (`db:migrate`)     | `.env.local` gốc qua loader               | `DATABASE_URL_UNPOOLED`; dùng `DATABASE_URL` nếu chưa đặt URL direct                                    |
 | Drizzle Studio (`db:studio`) | `.env.local` gốc qua loader               | `DATABASE_URL`                                                                                          |
@@ -59,7 +59,7 @@ Web và realtime dùng chung `DATABASE_URL` pooled; `DATABASE_URL_UNPOOLED` ph�
 
 Migration chạy trong integration/E2E chỉ áp dụng cho database test. Trước khi dùng viewer, cần áp dụng migration hiện tại cho database ứng dụng bằng `corepack pnpm --filter @lst/db db:migrate` sau khi xác nhận đúng database và kế hoạch sao lưu.
 
-Các biến web được nạp là `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `AUTH_GOOGLE_EXTENSION_ID`, `AUTH_ROLE_ID_READ_ENABLED`, `APP_DASHBOARD_V1_ENABLED`, `APP_MEETINGS_V1_ENABLED`, `NEXT_PUBLIC_APP_URL` và `NEXT_PUBLIC_REALTIME_URL`.
+Các biến web được nạp là `DATABASE_URL`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `AUTH_GOOGLE_EXTENSION_ID`, `AUTH_ROLE_ID_READ_ENABLED`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_REALTIME_URL` và `LOG_LEVEL`.
 
 `NEXT_PUBLIC_*` và `VITE_*` không phải secret. Phải build lại web hoặc extension tương ứng sau khi đổi biến public. Turbo tính cache build theo file runtime và các biến public truyền từ terminal. Cờ `AUTH_ROLE_ID_READ_ENABLED` dùng chung cho web/realtime; chỉ bật sau khi hoàn tất [các điều kiện rollout](docs/v1/decisions.md#rollout-usersrole_id).
 
@@ -102,7 +102,6 @@ Kiểm thử PostgreSQL integration cho web và realtime:
 
 Danh sách `/app/meetings` lọc cuộc họp đang diễn ra hoặc đã kết thúc và phân trang phía server; phạm vi dữ liệu vẫn theo quyền metadata của tài khoản.
 Nội dung cuộc họp đã kết thúc trong trang riêng của chủ cuộc họp chỉ đọc được trong `history.retention_days`; cuộc họp live vẫn đọc được với mức `0`. Viewer công khai chỉ truy cập khi cuộc họp đang live. Chi tiết xem [quyết định retention](docs/v1/decisions.md#thời-hạn-xem-nội-dung-cuộc-họp--đã-chốt-trong-pr-8).
-Để tắt giao diện và điều hướng cuộc họp, đặt `APP_MEETINGS_V1_ENABLED=false`; dữ liệu và API hiện có không bị xóa.
 
 ## Lộ trình
 

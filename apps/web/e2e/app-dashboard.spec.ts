@@ -33,6 +33,7 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(page.getByRole('link', { name: 'Nâng cấp' })).toHaveCount(4);
     await expect(page.getByRole('link', { name: 'Vai trò và người dùng' })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Kết nối extension' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Cuộc họp' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Tạo token đồng bộ' })).toHaveCount(0);
   });
 

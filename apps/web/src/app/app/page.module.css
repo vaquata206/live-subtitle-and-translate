@@ -4,81 +4,9 @@
   min-height: calc(100svh - 7.25rem);
 }
 
-.legacy {
-  width: min(100%, 52rem);
-  margin: clamp(2rem, 8vh, 5rem) auto 0;
-}
-
-.legacy h1 {
-  margin-bottom: 0.7rem;
-  font-size: clamp(2.2rem, 5vw, 3.5rem);
-  letter-spacing: -0.045em;
-  line-height: 1.15;
-}
-
-.eyebrow {
-  margin-bottom: 0.7rem;
-  color: var(--primary);
-  font-size: 0.9rem;
-  font-weight: 600;
-}
-
-.description {
-  color: var(--muted-foreground);
-  line-height: 1.7;
-}
-
-.account {
-  display: flex;
-  max-width: 27rem;
-  align-items: center;
-  gap: 0.9rem;
-  margin: 2.25rem 0;
-  padding: 1rem;
-  border: 1px solid var(--border);
-  border-radius: 0.85rem;
-  background: var(--card);
-}
-
-.accountMark {
-  display: grid;
-  width: 2.75rem;
-  height: 2.75rem;
-  flex: 0 0 auto;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--secondary);
-  color: var(--primary);
-  font-weight: 700;
-}
-
-.account div {
-  min-width: 0;
-}
-
-.account p {
-  overflow-wrap: anywhere;
-}
-
-.account p:first-child {
-  font-weight: 600;
-}
-
-.account p:last-child {
-  margin-top: 0.15rem;
-  color: var(--muted-foreground);
-  font-size: 0.85rem;
-}
-
 .extensionSection {
   width: min(100%, 76rem);
   margin: 0 auto;
   padding-top: 1.5rem;
   border-top: 1px solid var(--border);
-}
-
-.comingSoon {
-  margin-top: 1rem;
-  color: var(--muted-foreground);
-  font-size: 0.9rem;
 }

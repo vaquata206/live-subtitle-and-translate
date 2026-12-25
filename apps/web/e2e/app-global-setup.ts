@@ -9,7 +9,6 @@ import { seedWebDashboardFixtures } from '../../../packages/db/tests/helpers/web
 export default async function globalSetup() {
   const previousEnvironment = {
     databaseUrl: process.env.DATABASE_URL,
-    dashboardEnabled: process.env.APP_DASHBOARD_V1_ENABLED,
     userToken: process.env.E2E_PR7_USER_TOKEN,
     adminToken: process.env.E2E_PR7_ADMIN_TOKEN,
     customToken: process.env.E2E_PR8_CUSTOM_TOKEN,
@@ -23,7 +22,6 @@ export default async function globalSetup() {
     await migrateTemporaryDatabase(temporaryDatabase.url);
     const fixtures = await seedWebDashboardFixtures(temporaryDatabase.url);
     process.env.DATABASE_URL = temporaryDatabase.url;
-    process.env.APP_DASHBOARD_V1_ENABLED = 'true';
     process.env.E2E_PR7_USER_TOKEN = fixtures.userToken;
     process.env.E2E_PR7_ADMIN_TOKEN = fixtures.adminToken;
     process.env.E2E_PR8_CUSTOM_TOKEN = fixtures.customToken;
@@ -48,7 +46,6 @@ export default async function globalSetup() {
           await temporaryDatabase?.cleanup();
         } finally {
           restoreEnvironment('DATABASE_URL', previousEnvironment.databaseUrl);
-          restoreEnvironment('APP_DASHBOARD_V1_ENABLED', previousEnvironment.dashboardEnabled);
           restoreEnvironment('E2E_PR7_USER_TOKEN', previousEnvironment.userToken);
           restoreEnvironment('E2E_PR7_ADMIN_TOKEN', previousEnvironment.adminToken);
           restoreEnvironment('E2E_PR8_CUSTOM_TOKEN', previousEnvironment.customToken);
@@ -60,7 +57,6 @@ export default async function globalSetup() {
     if (server) await stopServer(server);
     await temporaryDatabase?.cleanup();
     restoreEnvironment('DATABASE_URL', previousEnvironment.databaseUrl);
-    restoreEnvironment('APP_DASHBOARD_V1_ENABLED', previousEnvironment.dashboardEnabled);
     restoreEnvironment('E2E_PR7_USER_TOKEN', previousEnvironment.userToken);
     restoreEnvironment('E2E_PR7_ADMIN_TOKEN', previousEnvironment.adminToken);
     restoreEnvironment('E2E_PR8_CUSTOM_TOKEN', previousEnvironment.customToken);

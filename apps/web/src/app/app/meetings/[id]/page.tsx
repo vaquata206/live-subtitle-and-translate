@@ -9,7 +9,6 @@ import { MeetingDetail } from './meeting-detail';
 export const metadata = { title: 'Chi tiết cuộc họp', robots: { index: false, follow: false } };
 
 export default async function MeetingDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  if (process.env.APP_MEETINGS_V1_ENABLED === 'false') notFound();
   const parsed = MeetingIdParamsSchema.safeParse(await params);
   if (!parsed.success) notFound();
   const user = await getCurrentUser();

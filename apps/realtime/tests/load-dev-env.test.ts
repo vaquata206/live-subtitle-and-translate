@@ -51,9 +51,9 @@ describe('centralized local environment', () => {
     directory = mkdtempSync(join(tmpdir(), 'lst-realtime-env-'));
     writeFileSync(
       join(directory, '.env.local'),
-      'DATABASE_URL=app\nREDIS_URL=unused\nSMTP_URL=unused\nAUTH_GOOGLE_SECRET=private\n',
+      'DATABASE_URL=app\nREDIS_URL=unused\nSMTP_URL=unused\nAUTH_SECRET=unused\nDEEPGRAM_API_KEY=unused\nOPENAI_API_KEY=unused\nAPP_DASHBOARD_V1_ENABLED=false\nAPP_MEETINGS_V1_ENABLED=false\nLOG_LEVEL=debug\nAUTH_GOOGLE_SECRET=private\n',
     );
-    expect(runLoader('web')).toEqual({ DATABASE_URL: 'app', AUTH_GOOGLE_SECRET: 'private' });
+    expect(runLoader('web')).toEqual({ DATABASE_URL: 'app', AUTH_GOOGLE_SECRET: 'private', LOG_LEVEL: 'debug' });
   });
 
   it('does not pair an externally selected database with a local direct URL', () => {

@@ -171,7 +171,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 **Dự kiến chạm:** `apps/web/src/app/app/`, app shell components, UI packages nếu cần tái sử dụng, `apps/web/e2e/`.
 
-**Quay lại:** feature flag/route fallback về trang `/app` hiện tại; API/role data không bị xóa.
+**Quay lại:** giao diện dashboard cũ và cờ chuyển đổi đã được loại bỏ; không xóa API/role data.
 
 ## PR 8 — Danh sách và chi tiết cuộc họp
 

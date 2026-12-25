@@ -42,3 +42,4 @@ app/m/[slug]/
 - Nợ kỹ thuật hiện tại: viewer vẫn ép kiểu response nội dung sang `SharedContent` mà chưa kiểm tra schema lúc chạy. Không xem kiểu này là xác thực dữ liệu; khi bổ sung schema cần giữ tương thích và kiểm thử response hợp lệ/không hợp lệ.
 - State chia sẻ cần một nguồn quản lý rõ ràng. Với viewer, `_hooks/use-viewer-stream.ts` quản lý snapshot và SSE; `_hooks/use-viewer-timeline.ts` giữ bộ lọc và trạng thái theo dõi bên ngoài panel có thể remount. Quy trình vào viewer và phiên đang xem là hai trạng thái khác nhau.
 - Unit test đặt trong `apps/web/tests/*.test.ts`; Playwright E2E đặt trong `apps/web/e2e/*.spec.ts`, chỉ dùng dữ liệu giả. Test các hành vi và ranh giới bị thay đổi, bao gồm đường từ chối quyền khi có liên quan.
+- Cấu hình TypeScript cho E2E nằm trong `apps/web/e2e/tsconfig.json`; chạy `corepack pnpm --filter @lst/web test:e2e:typecheck` để kiểm tra cả cấu hình Playwright.

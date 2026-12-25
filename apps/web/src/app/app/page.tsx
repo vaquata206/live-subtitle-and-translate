@@ -14,37 +14,9 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-function LegacyDashboard({ user }: { user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>> }) {
-  return (
-    <section className={styles.legacy}>
-      <p className={styles.eyebrow}>Không gian làm việc</p>
-      <h1>Xin chào{user.name ? `, ${user.name}` : ''}.</h1>
-      <p className={styles.description}>Bạn đã đăng nhập thành công bằng Google.</p>
-      <div className={styles.account}>
-        <span className={styles.accountMark} aria-hidden="true">
-          {user.name?.slice(0, 1).toLocaleUpperCase() ?? user.email.slice(0, 1).toLocaleUpperCase()}
-        </span>
-        <div>
-          <p>{user.name ?? 'Tài khoản Google'}</p>
-          <p>{user.email}</p>
-        </div>
-      </div>
-      <ExtensionConnection />
-    </section>
-  );
-}
-
 export default async function AppDashboardPage() {
   const user = await getCurrentUser();
   if (!user) redirect('/login?returnTo=%2Fapp');
-
-  if (process.env.APP_DASHBOARD_V1_ENABLED === 'false') {
-    return (
-      <main className={styles.dashboard}>
-        <LegacyDashboard user={user} />
-      </main>
-    );
-  }
 
   const db = getServerDb();
   const [account, permissions, role, baseEntitlements] = await Promise.all([

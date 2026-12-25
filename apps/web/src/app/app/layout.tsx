@@ -16,7 +16,6 @@ export default async function AuthenticatedAppLayout({ children }: { children: R
         hasPermission(permissions, 'dashboard.usage.read.own') || hasPermission(permissions, 'dashboard.usage.read.all')
       }
       canViewMeetings={
-        process.env.APP_MEETINGS_V1_ENABLED !== 'false' &&
         (hasPermission(permissions, 'meetings.list.own') || hasPermission(permissions, 'meetings.list.all')) &&
         (hasPermission(permissions, 'meetings.metadata.read.own') ||
           hasPermission(permissions, 'meetings.metadata.read.all'))

@@ -3,18 +3,13 @@ import { parseEnv } from 'node:util';
 
 const commonWeb = [
   'DATABASE_URL',
-  'AUTH_SECRET',
   'AUTH_GOOGLE_ID',
   'AUTH_GOOGLE_SECRET',
   'AUTH_GOOGLE_EXTENSION_ID',
   'AUTH_ROLE_ID_READ_ENABLED',
-  'APP_DASHBOARD_V1_ENABLED',
-  'APP_MEETINGS_V1_ENABLED',
   'NEXT_PUBLIC_APP_URL',
   'NEXT_PUBLIC_REALTIME_URL',
   'LOG_LEVEL',
-  'DEEPGRAM_API_KEY',
-  'OPENAI_API_KEY',
 ];
 
 const keysByScope = {

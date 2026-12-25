@@ -6,13 +6,10 @@
     "DATABASE_URL",
     "DATABASE_URL_UNPOOLED",
     "AUTH_*",
-    "APP_*",
     "HOST",
     "PORT",
     "REALTIME_PORT",
-    "LOG_LEVEL",
-    "DEEPGRAM_API_KEY",
-    "OPENAI_API_KEY"
+    "LOG_LEVEL"
   ],
   "tasks": {
     "build": {
