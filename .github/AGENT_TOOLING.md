@@ -55,18 +55,20 @@ Nội dung giữ nguyên bản gốc. Một số agent khai báo `model:` cố �
 
 Mọi bí mật lấy từ biến môi trường hoặc `promptString`, không có credential trong repo. Sau khi sửa cấu hình Codex, chạy `codex mcp list` / `codex mcp get <tên>`; `cwd` tương đối của Codex giả định chạy `codex` từ thư mục gốc repo.
 
-| id  | server         | cấu hình (đã ghim, trừ ngoại lệ D5)                                                                         | tài liệu đối chiếu                                                        |
+| id  | server         | cấu hình (đã ghim, trừ ngoại lệ D5, D6)                                                                     | tài liệu đối chiếu                                                        |
 | --- | -------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | D1  | `playwright`   | stdio `npx @playwright/mcp@0.0.84`                                                                          | https://raw.githubusercontent.com/microsoft/playwright-mcp/main/README.md |
 | D2  | `context7`     | HTTP `https://mcp.context7.com/mcp`, header `CONTEXT7_API_KEY` (tuỳ chọn)                                   | https://context7.com/docs/clients/vscode                                  |
 | D3  | `shadcn`       | stdio `npx shadcn@4.23.0 mcp`, cwd `packages/ui`                                                            | https://ui.shadcn.com/docs/mcp                                            |
 | D4  | `postgres-dev` | stdio `docker run -i --rm -e DATABASE_URI crystaldba/postgres-mcp:0.3.0 --access-mode=restricted`           | https://raw.githubusercontent.com/crystaldba/postgres-mcp/main/README.md  |
 | D5  | `neon`         | HTTP `https://mcp.neon.tech/mcp?readonly=true&secrets=none`, OAuth; official hosted endpoint is unversioned | https://neon.com/docs/ai/neon-mcp-server.md                               |
+| D6  | `vercel`       | HTTP `https://mcp.vercel.com`, OAuth; cài toàn cục trong VS Code, không thuộc cấu hình MCP của repo         | https://vercel.com/docs/agent-resources/vercel-mcp                        |
 
 - **D2**: truy vấn gửi tới dịch vụ bên ngoài; không đưa mã nguồn bí mật hay dữ liệu người dùng vào truy vấn.
 - **D3**: phải chạy nơi có `components.json` (`packages/ui`). `add` ghi mã bên thứ ba vào dự án; chỉ dùng registry tin cậy.
 - **D4**: chỉ trỏ tới DB **dev** (`DATABASE_URI` đặt trong shell dùng riêng cho dev, không chung với staging/production). Kết quả truy vấn đi tới nhà cung cấp mô hình nên DB dev chỉ chứa dữ liệu giả/seed. Image bảo trì chậm (cập nhật lần cuối khoảng 11 tháng trước): giữ `restricted` và theo dõi bản mới.
 - **D5**: hosted Neon MCP has no version-pinned endpoint; user explicitly approved this exception. OAuth stores no credential in project files; `readonly=true` disables writes and `secrets=none` hides secret values in results.
+- **D6**: endpoint do Vercel quản lý không có phiên bản ghim; người dùng đã chấp thuận ngoại lệ cho cấu hình VS Code cá nhân. MCP có thể thao tác theo quyền tài khoản được cấp: cần xác nhận của người dùng trước mỗi thao tác ghi và không gửi mã nguồn, bí mật hay dữ liệu người dùng. Không tự thêm vào cấu hình MCP dùng chung của repo.
 
 ## E. Codex custom agents tự viết → `.codex/agents/` (first-party)
 

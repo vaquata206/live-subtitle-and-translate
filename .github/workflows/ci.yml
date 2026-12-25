@@ -15,11 +15,28 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test_runner
+          POSTGRES_DB: test_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test_runner -d test_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DB_TEST_PROVIDER: local
+      DB_TEST_ADMIN_URL: postgresql://test_runner@127.0.0.1:5432/test_ci
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
           cache: pnpm
@@ -27,13 +44,21 @@ jobs:
       - run: pnpm format:check
       - run: pnpm turbo run lint typecheck test
       - run: pnpm turbo run build
-      - name: Install landing test browser
+      - name: Test database migrations
+        run: pnpm --filter @lst/db test:integration
+      - name: Test web integration
+        run: pnpm --filter @lst/web test:integration
+      - name: Test realtime integration
+        run: pnpm --filter @lst/realtime test:integration
+      - name: Install test browser
         run: pnpm --filter @lst/web exec playwright install --with-deps chromium --no-shell
       - name: Test landing page
         run: pnpm --filter @lst/web test:e2e
+      - name: Test dashboard
+        run: pnpm --filter @lst/web test:e2e:app
       - name: Package extension
         run: pnpm --filter @lst/extension package
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
           name: extension-zip
           path: apps/extension/dist-zip/*.zip
@@ -42,8 +67,8 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     needs: verify
-    if: github.event_name == 'push'
     strategy:
+      fail-fast: false
       matrix:
         include:
           - name: web
@@ -52,13 +77,10 @@ jobs:
           - name: realtime
             file: infra/docker/node-service.Dockerfile
             args: APP=realtime
-          - name: worker
-            file: infra/docker/node-service.Dockerfile
-            args: APP=worker
     steps:
-      - uses: actions/checkout@v5
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: ${{ matrix.file }}

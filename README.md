@@ -95,6 +95,7 @@ Không đưa `NEON_API_KEY` hoặc URL có credential vào source code, issue, l
 
 Kiểm thử PostgreSQL integration cho web và realtime:
 
+- GitHub Actions chạy migration, integration web/realtime và dashboard E2E trên PostgreSQL tạm riêng của job, chỉ dùng dữ liệu synthetic; không kết nối database production.
 - Với Neon, đặt bốn biến `DB_TEST_PROVIDER=neon`, `NEON_TEST_DATABASE_URL`, `NEON_TEST_BRANCH_ID` và `NEON_PRODUCTION_BRANCH_ID` trong `.env.test.local` ở gốc. URL phải dùng direct endpoint của database test riêng; biến đã có trong terminal được ưu tiên hơn file.
 - Xác minh URL thực sự thuộc branch test, khác production và database dev. Guard hiện chỉ so sánh branch ID được khai báo, không xác minh URL thuộc branch đó.
 - Chạy lần lượt `corepack pnpm --filter @lst/web test:integration:neon` và `corepack pnpm --filter @lst/realtime test:integration:neon`. Mỗi lần test xóa và tạo lại schema `public` và `drizzle`. Harness dùng advisory lock để từ chối các lượt chạy harness đồng thời trên cùng database; lock không ngăn công cụ khác ghi hoặc xóa dữ liệu.
