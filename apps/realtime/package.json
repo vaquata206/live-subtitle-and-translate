@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "node --import ../../scripts/load-local-env.mjs ./node_modules/tsx/dist/cli.mjs watch src/main.ts",
-    "build": "tsdown src/main.ts --format esm --platform node --target node22 --no-dts --clean",
-    "start": "node dist/main.js",
+    "build": "tsdown src/main.ts --format esm --platform node --target node22 --no-dts --clean --deps.always-bundle @lst/db --deps.always-bundle @lst/entitlements --deps.always-bundle @lst/protocol",
+    "start": "node dist/main.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",

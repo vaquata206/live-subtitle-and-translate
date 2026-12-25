@@ -57,6 +57,8 @@ Quản lý cấu hình phát triển trong `.env.local` ở gốc (không commit
 
 Web và realtime dùng chung `DATABASE_URL` pooled; `DATABASE_URL_UNPOOLED` phải trỏ đúng cùng database qua direct endpoint. Nếu terminal đã chọn `DATABASE_URL` khác, loader không tự ghép URL direct từ file; đặt cả hai biến trong terminal nếu cần URL direct. Biến `PORT` được truyền trực tiếp khi triển khai; không dùng `PORT` trong file root cho realtime để tránh ảnh hưởng Next.js.
 
+Khi deploy realtime bằng Node native, build bằng `corepack pnpm turbo run build --filter=@lst/realtime` rồi chạy `node apps/realtime/dist/main.mjs` từ root repository. Artifact đã đóng gói các workspace dependency; hệ thống triển khai phải cấp `DATABASE_URL` và `PORT` qua môi trường.
+
 Migration chạy trong integration/E2E chỉ áp dụng cho database test. Trước khi dùng viewer, cần áp dụng migration hiện tại cho database ứng dụng bằng `corepack pnpm --filter @lst/db db:migrate` sau khi xác nhận đúng database và kế hoạch sao lưu.
 
 Các biến web được nạp là `DATABASE_URL`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `AUTH_GOOGLE_EXTENSION_ID`, `AUTH_ROLE_ID_READ_ENABLED`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_REALTIME_URL` và `LOG_LEVEL`.
