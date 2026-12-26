@@ -1,10 +1,35 @@
 import { EntitlementError, requireFeature, type Entitlements, type FeatureKey } from '@lst/entitlements';
+import type { PermissionKey } from '@lst/db/permissions';
 import { NextResponse } from 'next/server';
 import { resolveEffectiveUserEntitlements } from './entitlements';
 import { getExtensionSession } from './extension-session';
+import { requireAdminApiPermission } from './admin-api';
 import { getCurrentUser, getServerDb, type CurrentUser } from './server';
 
 type WebHandler<R extends Request, C> = (request: R, actor: CurrentUser, context: C) => Promise<Response>;
+
+type WebSchema<T = unknown> = {
+  safeParse: (input: unknown) => { success: true; data: T } | { success: false };
+};
+type WebCheck = 'permission' | 'params' | 'query' | 'body';
+type WebAuthOptions = {
+  permission?: PermissionKey;
+  params?: WebSchema;
+  query?: WebSchema;
+  body?: WebSchema;
+  order?: readonly WebCheck[];
+};
+type AdminPermissionContext = Exclude<
+  Awaited<ReturnType<typeof requireAdminApiPermission>>,
+  { response: NextResponse }
+>;
+type WebAuthInput<O extends WebAuthOptions> = (O extends { permission: PermissionKey }
+  ? { admin: AdminPermissionContext }
+  : object) &
+  (O extends { params: WebSchema<infer T> } ? { params: T } : object) &
+  (O extends { query: WebSchema<infer T> } ? { query: T } : object) &
+  (O extends { body: WebSchema<infer T> } ? { body: T } : object);
+type WebRouteContext = { params?: Promise<unknown> };
 
 export function withWebAuth<R extends Request>(
   handler: (request: R, actor: CurrentUser) => Promise<Response>,
@@ -12,11 +37,47 @@ export function withWebAuth<R extends Request>(
 export function withWebAuth<R extends Request, C>(
   handler: WebHandler<R, C>,
 ): (request: R, context: C) => Promise<Response>;
-export function withWebAuth<R extends Request, C>(handler: WebHandler<R, C>) {
-  return async (request: R, context: C): Promise<Response> => {
+export function withWebAuth<R extends Request, O extends WebAuthOptions>(
+  options: O,
+  handler: (request: R, actor: CurrentUser, input: WebAuthInput<O>) => Promise<Response>,
+): (request: R, context?: WebRouteContext) => Promise<Response>;
+export function withWebAuth<R extends Request, C, O extends WebAuthOptions>(
+  optionsOrHandler: O | WebHandler<R, C>,
+  configuredHandler?: (request: R, actor: CurrentUser, input: WebAuthInput<O>) => Promise<Response>,
+) {
+  return async (request: R, routeContext?: WebRouteContext): Promise<Response> => {
     const actor = await getCurrentUser();
     if (!actor) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-    return handler(request, actor, context);
+
+    if (typeof optionsOrHandler === 'function') {
+      return optionsOrHandler(request, actor, routeContext as C);
+    }
+    if (!configuredHandler) throw new Error('Configured web route handler is required.');
+
+    const input: Record<string, unknown> = {};
+    const checks = Array.from(new Set([...(optionsOrHandler.order ?? []), 'permission', 'params', 'query', 'body']));
+    for (const check of checks) {
+      if (check === 'permission' && optionsOrHandler.permission) {
+        const admin = await requireAdminApiPermission(actor, optionsOrHandler.permission);
+        if ('response' in admin) return admin.response;
+        input.admin = admin;
+      } else if (check === 'params' && optionsOrHandler.params) {
+        const parsed = optionsOrHandler.params.safeParse(await routeContext?.params);
+        if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
+        input.params = parsed.data;
+      } else if (check === 'query' && optionsOrHandler.query) {
+        const parsed = optionsOrHandler.query.safeParse(Object.fromEntries(new URL(request.url).searchParams));
+        if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
+        input.query = parsed.data;
+      } else if (check === 'body' && optionsOrHandler.body) {
+        const parsed = optionsOrHandler.body.safeParse(await request.json().catch(() => null));
+        if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
+        input.body = parsed.data;
+      }
+    }
+
+    // Checks only populate configured values after success; handlers cannot run with unchecked input.
+    return configuredHandler(request, actor, input as WebAuthInput<O>);
   };
 }
 
