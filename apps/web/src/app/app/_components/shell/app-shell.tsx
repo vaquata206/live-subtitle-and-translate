@@ -102,18 +102,23 @@ export function AppShell({
               <NavigationLabel>Cuộc họp</NavigationLabel>
             </Link>
           )}
-          {canManageRoles && (
-            <Link
-              href="/app/admin"
-              aria-label="Vai trò và người dùng"
-              aria-current={pathname.startsWith('/app/admin') ? 'page' : undefined}
-              onClick={isMobile ? closeMobileNavigation : undefined}
-            >
-              <UsersRound size={18} aria-hidden="true" />
-              <NavigationLabel>Vai trò và người dùng</NavigationLabel>
-            </Link>
-          )}
         </nav>
+        {canManageRoles && (
+          <>
+            <p className={styles.sectionLabel}>Quản trị</p>
+            <nav className={styles.navigation} aria-label="Quản trị">
+              <Link
+                href="/app/admin/roles"
+                aria-label="Vai trò và người dùng"
+                aria-current={pathname.startsWith('/app/admin') ? 'page' : undefined}
+                onClick={isMobile ? closeMobileNavigation : undefined}
+              >
+                <UsersRound size={18} aria-hidden="true" />
+                <NavigationLabel>Vai trò và người dùng</NavigationLabel>
+              </Link>
+            </nav>
+          </>
+        )}
         <nav className={styles.sidebarFooter} aria-label="Tài khoản và hỗ trợ">
           {!isPlanPage && (
             <Link

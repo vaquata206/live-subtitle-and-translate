@@ -5,7 +5,7 @@ Single source of truth for **every** AI coding agent (and human) working in this
 ## Product
 
 - **Chrome extension** (`apps/extension`): captures tab audio, live subtitles (Deepgram), translation, meeting minutes (LLM), DOCX export. Works fully offline/local without an account.
-- **Web platform**: `apps/web` (Next.js: landing, user dashboard `/app`, viewer `/m/[slug]`, system admin `/admin`, REST `/api/v1`), `apps/realtime` (WebSocket ingest from the extension + SSE fan-out to viewers).
+- **Web platform**: `apps/web` (Next.js: landing, user dashboard `/app`, viewer `/m/[slug]`, workspace admin `/app/admin/roles`, REST `/api/v1`), `apps/realtime` (WebSocket ingest from the extension + SSE fan-out to viewers).
 - UI language: Vietnamese first, English second. User-facing strings in Vietnamese; code, comments, commit messages, PR descriptions in English.
 
 ## Repository layout
@@ -40,15 +40,21 @@ Nested `AGENTS.md` files (`apps/extension/`, `apps/web/`, `packages/entitlements
 
 ## How to work (all agents)
 
-1. **Read before writing**: inspect the relevant package, its tests and nearby code; follow existing patterns instead of inventing new ones.
-2. **Plan, then small steps**: for anything touching more than ~3 files, a protocol, entitlements or DB schema, state a short plan first. Prefer small, reviewable changes over large rewrites.
-3. **Verify before claiming done** (Definition of Done):
+1. **Read before writing**: inspect this file, the closest nested `AGENTS.md`, the relevant detail document and nearby code/tests; follow existing patterns instead of inventing new ones.
+2. **Mandatory source hierarchy**: repository rules in `AGENTS.md` apply everywhere; the closest nested `AGENTS.md` wins for the touched area; `docs/web-architecture.md` supplies detailed web implementation rules; package README and skill content are not a replacement for project rules. Never omit or weaken a mandatory rule because it is inconvenient or missing from the component being edited.
+3. **UI/UX is contract work**: for web changes, `/app` is the visual and interaction baseline. Reuse its shell, heading typography, spacing, colors, tokens, loading patterns, dialog patterns and mutation feedback; do not add page-specific one-off chrome or layout.
+4. **Separate responsibilities**: UI components own rendering and interaction; hooks own state/loading/effects/mutations; `_lib/*-api.ts` owns browser HTTP calls; `_lib/*-model.ts` owns pure validation/filter/formatting; `src/app/api/**/route.ts` owns server authorization, zod validation, transactions and audit. Never put database access or secrets in client code.
+5. **Do not write god components**: split a coordinator when it exceeds roughly 300 lines or mixes dialog, API, state, mutation and page layout responsibilities. Keep route entry files thin and move route-specific code into `_components`, `_hooks`, `_lib`.
+6. **Mutation feedback is mandatory**: every create/update/delete/assign action shows loading on the control and affected row, prevents duplicate submission, uses a confirmation dialog for destructive action, and reports success/error with the shared toast that auto-dismisses after 3.5 seconds.
+7. **Accessibility and consistency are mandatory**: keyboard operation, visible focus, accessible labels, screen-reader status and `prefers-reduced-motion` are required; no fixed browser `alert`/`confirm`, native `<dialog>`, layout-shifting loading, or hard-coded one-off user-facing UI styles.
+8. **Plan, then small steps**: for anything touching more than ~3 files, a protocol, entitlements or DB schema, state a short plan first. Prefer small, reviewable changes over large rewrites.
+9. **Verify before claiming done** (Definition of Done):
    - `lint`, `typecheck` and `test` pass for every touched workspace (`--filter`), and for dependents when you changed a `packages/*` module.
    - New behavior has tests; bug fixes have a regression test.
    - Entitlement/protocol/DB changes satisfy the non-negotiable rules below.
    - If a check cannot run in your environment (no Docker, no network, no secrets), say so explicitly. Never report success for something you did not run, and never disable, skip or weaken a test, lint rule or type check to make it pass.
-4. **Tests needing `infra:up`** (Postgres) may be unavailable in sandboxes. Prefer unit tests that run without infra; mark infra-dependent tests clearly.
-5. **Git**: work on a branch, never push to `main`, never force-push or rewrite shared history. Conventional Commits. PR descriptions: what changed, why, how it was tested, risks.
+10. **Tests needing `infra:up`** (Postgres) may be unavailable in sandboxes. Prefer unit tests that run without infra; mark infra-dependent tests clearly.
+11. **Git**: work on a branch, never push to `main`, never force-push or rewrite shared history. Conventional Commits. PR descriptions: what changed, why, how it was tested, risks.
 
 ### Boundaries
 
@@ -73,6 +79,7 @@ Nested `AGENTS.md` files (`apps/extension/`, `apps/web/`, `packages/entitlements
 6. **Validate all input** at trust boundaries with zod schemas from `@lst/protocol` (WS frames, REST bodies, query strings).
 7. **Accessibility**: WCAG 2.2 AA. Keyboard reachable, visible focus, labels for inputs, `prefers-reduced-motion` respected. Run the a11y Storybook addon / axe for new UI.
 8. **i18n**: no hard-coded user-facing strings in web components once next-intl is set up (phase 2); Vietnamese is the default locale.
+9. **Mutation feedback**: mutations show loading and disable duplicate actions; destructive operations use `AlertDialog`; form overlays use `Dialog`; success/error results use shared Sonner and auto-dismiss after 3.5 seconds. Do not implement custom dialog, toast UI or timers.
 
 ## Coding conventions
 

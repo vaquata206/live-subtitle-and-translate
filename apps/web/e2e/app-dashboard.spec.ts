@@ -50,6 +50,101 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(page.getByRole('link', { name: 'Nâng cấp' })).toHaveCount(0);
   });
 
+  test('role dialog keeps its actions visible while its permission list scrolls', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
+    const permissionCatalog = Object.fromEntries(
+      Array.from({ length: 24 }, (_, index) => [`test.permission.${index}`, 'Synthetic permission']),
+    );
+    let submissions = 0;
+    await page.route('**/api/admin/roles', async (route) => {
+      if (route.request().method() === 'POST') {
+        submissions += 1;
+        await route.fulfill({ status: 400, json: { error: 'invalid_input' } });
+        return;
+      }
+      await route.fulfill({ json: { roles: [], permissionCatalog } });
+    });
+
+    await page.goto('/app/admin/roles');
+    for (const viewport of [
+      { width: 1280, height: 720 },
+      { width: 390, height: 600 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.getByRole('button', { name: 'Tạo vai trò' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Tạo vai trò' });
+      const cancel = dialog.getByRole('button', { name: 'Hủy' });
+      const submit = dialog.getByRole('button', { name: 'Tạo vai trò' });
+      await expect(cancel).toBeVisible();
+      await expect(submit).toBeVisible();
+      const dialogBox = await dialog.boundingBox();
+      for (const button of [cancel, submit]) {
+        const box = await button.boundingBox();
+        if (!dialogBox || !box) throw new Error('The dialog or its actions are not visible.');
+        expect(box.y).toBeGreaterThanOrEqual(dialogBox.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(Math.min(dialogBox.y + dialogBox.height, viewport.height));
+      }
+      await dialog.getByLabel('test.permission.23').check();
+      await dialog.getByLabel('Tên vai trò').fill('Synthetic role');
+      const expectedSubmissions = submissions + 1;
+      await submit.click();
+      await expect.poll(() => submissions).toBe(expectedSubmissions);
+      await expect(cancel).toBeEnabled();
+      await cancel.click();
+      await expect(dialog).toBeHidden();
+    }
+    expect(submissions).toBe(2);
+  });
+
+  test('delete role dialog aligns its content and actions on desktop and mobile', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
+    const roleName = `Vai trò ${'x'.repeat(60)}`;
+    await page.route('**/api/admin/roles', async (route) => {
+      await route.fulfill({
+        json: {
+          roles: [{ id: 'synthetic-role', name: roleName, systemKey: null, permissions: [], assignedUsers: 0 }],
+          permissionCatalog: {},
+        },
+      });
+    });
+
+    await page.goto('/app/admin/roles');
+    for (const viewport of [
+      { width: 1280, height: 720 },
+      { width: 320, height: 600 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.getByRole('button', { name: `Xóa vai trò ${roleName}` }).click();
+      const dialog = page.getByRole('alertdialog', { name: 'Xóa vai trò?' });
+      const icon = dialog.locator('[data-slot="alert-dialog-media"]');
+      const title = dialog.getByRole('heading', { name: 'Xóa vai trò?' });
+      const description = dialog.getByText(/sẽ bị xóa khỏi hệ thống/);
+      const dialogBox = await dialog.boundingBox();
+      const iconBox = await icon.boundingBox();
+      const titleBox = await title.boundingBox();
+      const descriptionBox = await description.boundingBox();
+      if (!dialogBox || !iconBox || !titleBox || !descriptionBox) {
+        throw new Error('The delete confirmation dialog is not visible.');
+      }
+      expect(Math.abs(titleBox.x - descriptionBox.x)).toBeLessThan(1);
+      expect(iconBox.x + iconBox.width).toBeLessThanOrEqual(titleBox.x);
+      expect(descriptionBox.x + descriptionBox.width).toBeLessThanOrEqual(dialogBox.x + dialogBox.width);
+      for (const button of [
+        dialog.getByRole('button', { name: 'Hủy' }),
+        dialog.getByRole('button', { name: 'Xóa vai trò' }),
+      ]) {
+        await expect(button).toBeVisible();
+        const box = await button.boundingBox();
+        if (!box) throw new Error('A delete confirmation action is not visible.');
+        expect(box.y + box.height).toBeLessThanOrEqual(Math.min(dialogBox.y + dialogBox.height, viewport.height));
+      }
+      const accessibility = await new AxeBuilder({ page }).include('[role="alertdialog"]').analyze();
+      expect(accessibility.violations).toEqual([]);
+      await dialog.getByRole('button', { name: 'Hủy' }).click();
+      await expect(dialog).toBeHidden();
+    }
+  });
+
   test('dashboard displays live meetings and allows retrying a failed request', async ({ page }) => {
     let attempts = 0;
     await page.route('**/api/meetings?**', async (route) => {

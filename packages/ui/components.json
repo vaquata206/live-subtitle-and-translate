@@ -14,7 +14,6 @@
     "components": "@lst/ui/components",
     "ui": "@lst/ui/components",
     "utils": "@lst/ui/lib/cn",
-    "lib": "@lst/ui/lib",
-    "hooks": "@lst/ui/hooks"
+    "lib": "@lst/ui/lib"
   }
 }

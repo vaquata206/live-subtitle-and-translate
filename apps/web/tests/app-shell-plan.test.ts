@@ -39,6 +39,20 @@ beforeEach(() => {
 });
 
 describe('shared account summary', () => {
+  it.each([
+    ['/app', 'Tổng quan'],
+    ['/app/meetings', 'Cuộc họp'],
+    ['/app/plan', 'Gói và quyền'],
+    ['/app/admin/roles', 'Vai trò và người dùng'],
+  ])('shows only the current page in the header for %s', async (pathname, title) => {
+    mocks.pathname = pathname;
+    const html = renderToStaticMarkup(await AuthenticatedAppLayout({ children: null }));
+    const header = html.match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0];
+    expect(header).toBeDefined();
+    expect(header).toContain(`>${title}</span>`);
+    expect(header).not.toContain('Không gian làm việc');
+  });
+
   it('displays the acting user’s plan and role in separate navigation and account areas', async () => {
     const html = renderToStaticMarkup(await AuthenticatedAppLayout({ children: null }));
     expect(html).toContain('>Synthetic plan</strong>');

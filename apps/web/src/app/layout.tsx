@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { Be_Vietnam_Pro, Inter } from 'next/font/google';
 import { marketing } from '@/lib/marketing';
+import { Toaster } from '@lst/ui/components/sonner';
 import './globals.css';
 
 const display = Be_Vietnam_Pro({
@@ -45,7 +46,10 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="vi" className={`${display.variable} ${sans.variable}`}>
-      <body>{children}</body>
+      <body>
+        {children}
+        <Toaster />
+      </body>
     </html>
   );
 }
