@@ -54,7 +54,7 @@ vào handler; handler vẫn kiểm tra permission, entitlement và owner. API c�
 ### Chi tiết token và PIN
 
 - Token dùng chung là token phiên extension, không phải cookie phiên web hay Google credential. Web và realtime phải kiểm tra token còn hạn, chưa bị thu hồi và thuộc user hợp lệ. Không truyền token trong URL/log; dùng HTTPS/WSS.
-- Share API kiểm tra `publish.live`, `share.pin_link` và quota trước khi tạo share. WebSocket chỉ nhận meeting live thuộc user và có share đang bật; kiểm tra lại cả hai entitlement khi handshake/resume. Thu hồi/hết hạn phiên, thu hồi quyền hoặc kết thúc meeting phải ngắt publisher đang mở; không chỉ kiểm tra một lần lúc kết nối.
+- Share API kiểm tra `publish.live`, `share.pin_link` và quota trước khi tạo share. WebSocket chỉ nhận meeting live thuộc user và có share đang bật; kiểm tra cả hai entitlement khi handshake/resume. Protocol 1–2 kiểm tra lại phiên và entitlement trên kết nối đang mở; protocol 3 trở lên chỉ kiểm tra khi kết nối lại. Trạng thái meeting/share và revision vẫn được kiểm tra trên kết nối publisher.
 - PIN được server tạo bằng CSPRNG không modulo bias, ví dụ Node.js `crypto.randomInt`, giữ số 0 ở đầu. PIN xác thực theo cặp slug và meeting, không cần duy nhất toàn hệ thống; slug phải unique. Server lưu cả PIN gốc và hash có salt; kiểm tra PIN viewer qua hash. Không log, gửi PIN trong URL, hoặc trả PIN qua metadata/API cho người không phải owner.
 - Theo yêu cầu, PIN gốc được lưu có thể đọc trong DB để owner lấy lại; không tự xóa PIN chỉ vì meeting kết thúc hoặc share bị thu hồi. Việc này làm lộ PIN nếu DB/backup bị đọc trái phép; hash không giảm rủi ro đó. PIN gốc áp dụng cùng bảo vệ DB/backup và quy trình least privilege đang dùng cho dữ liệu ứng dụng thông thường; chỉ trả PIN cho owner đã xác thực qua HTTPS.
 
@@ -82,17 +82,17 @@ hay publisher token cũ còn dùng được. Đăng nhập extension không tự
 Endpoint cũ `POST /api/auth/extension-token` trả `410 extension_sign_in_required` cho web session
 đã xác thực; không còn issuer ghi token publisher riêng. Bảng legacy được giữ để migration additive.
 
-### Dừng/tiếp tục chia sẻ và bố cục extension — đã chốt, chưa triển khai
+### Dừng/tiếp tục chia sẻ và bố cục extension — đã có code, chờ nghiệm thu
 
 Kế hoạch thực hiện ở PR 10a/10b và phần bổ sung PR 11 trong [tasks.md](./tasks.md).
-Các quy tắc dưới đây là nghiệp vụ đích; không mô tả chức năng đã có trong code PR 10.
+Các quy tắc dưới đây mô tả nghiệp vụ đích và giới hạn của luồng hiện tại; việc có code không đồng nghĩa đã nghiệm thu.
 
 - **Dừng chia sẻ** là pause: capture local vẫn chạy, meeting vẫn live. **Tiếp tục chia sẻ** dùng lại cùng meeting, link và PIN; không tăng số meeting. Pause vẫn chiếm một slot meeting live theo quota hiện tại, không đổi định nghĩa thống kê/entitlement.
 - Trạng thái publish active/paused phải tách khỏi meeting live/ended và share enabled/revoked; có revision/epoch chống request hoặc event cũ ghi sau pause/resume. Create/retry không tự resume. Chỉ owner chủ động tiếp tục và phải được kiểm tra quyền lại; ended/revoked/expired không thể bật lại.
 - Hai lệnh HTTP pause/resume mới bắt buộc `revision` nguyên dương lấy từ trạng thái server; thiếu hoặc sai kiểu trả `400`, revision cũ trả `409 stale_revision` và không đổi trạng thái. Extension thiếu revision phải đọc lại trạng thái trước khi gửi, không tự đoán. Hợp đồng WebSocket phiên bản 1/2 không đổi.
 - `POST /api/extension/share/pause` và `/resume` nhận `action`, `clientMeetingId`, `revision`; thành công trả `status` và revision hiện tại. Lặp lệnh ở revision hiện tại là no-op; retry với revision cũ nhận `409` và cần đọc lại `GET /api/extension/share?clientMeetingId=...`, kể cả khi response trước bị mất. GET trả trạng thái meeting/share, revision, slug và PIN cho owner trong cùng snapshot, không cache; share bị thu hồi/hết hạn trả `409`. Pause không yêu cầu entitlement, resume kiểm tra cả hai quyền; lỗi DB trả `500`, không xác nhận thành công.
-- Mỗi lần resume mở mốc chia sẻ mới; không gửi bù transcript, bản dịch hoặc nội dung cục bộ của khoảng paused. Server phải ngăn nội dung từ publisher/revision cũ sau khi đã xác nhận pause, không chỉ ẩn nút ở extension.
-- Khi paused và PIN/quyền còn hợp lệ, viewer được xem snapshot đã chia sẻ trước đó (kể cả mở/reload link), nhưng không nhận nội dung mới. Khi resume, viewer nhận tiếp tự động; không reload hoặc nhập lại PIN nếu quyền xem ngắn hạn còn hợp lệ.
+- Mỗi lần resume mở mốc chia sẻ mới; không gửi bù transcript, bản dịch hoặc nội dung cục bộ của khoảng paused. Server ngăn commit nội dung từ publisher/revision cũ sau khi đã xác nhận pause, không chỉ ẩn nút ở extension. Với viewer protocol 3 trở lên, event đã được chấp nhận để phát sớm trước pause có thể vẫn đang được gửi sau đó.
+- Khi paused và PIN/quyền còn hợp lệ, viewer được xem snapshot đã chia sẻ trước đó (kể cả mở/reload link), nhưng không nhận nội dung phát sinh trong khoảng paused. Event đã được nhận để phát sớm trước pause có thể vẫn đang đến viewer protocol 3 trở lên. Khi resume, viewer nhận tiếp tự động; không reload hoặc nhập lại PIN nếu quyền xem ngắn hạn còn hợp lệ.
 - Viewer có thông báo và dòng log theo thời gian cho dừng/đóng chia sẻ, tiếp tục và kết thúc thật. Pause hiển thị **Chia sẻ đã tạm dừng/đóng**, không ghi **Cuộc họp đã kết thúc**; ended chỉ dùng khi kết thúc meeting thật. SSE cần nhận lifecycle event cả khi paused; dòng log không được trùng sau reconnect/replay.
 - Stop capture, đóng tab capture và logout giữ nghĩa kết thúc meeting hiện tại, không bị đổi thành pause. Không dùng lại endpoint stop kết thúc meeting cho nút pause nếu làm thay đổi hợp đồng cũ. Mất mạng/đóng socket không tự đồng nghĩa với pause thành công; phải hiển thị lỗi khi chưa xác nhận server.
 - Extension đang share ẩn nút **Chia sẻ cuộc họp**, thay bằng **Dừng chia sẻ**. Sau pause đã xác nhận hiện **Tiếp tục chia sẻ**; trạng thái khôi phục đúng khi mở lại panel, không tự tạo share/publish.
@@ -145,9 +145,11 @@ Không có ô nhập PIN cũ hay thao tác khôi phục/đổi PIN; ô nhập PI
 **Consent và lỗi ở extension:** chỉ nút chia sẻ mới gọi API và mở publisher; hello không gửi transcript.
 Sau welcome, extension chỉ nhận segment có thời điểm bắt đầu sau mốc chia sẻ; utterance cũ finalize muộn
 và bản dịch của segment chưa chia sẻ đều không được gửi. Lỗi API, WebSocket, ACK hoặc đóng kết nối
-được hiển thị; capture local tiếp tục. Owner bấm chia sẻ lại để lấy cùng PIN và resume từ sequence
-đã commit, không tự backfill nội dung trong thời gian mất kết nối. Stop/logout đóng publisher;
-nếu không gửi được `meeting.end`, gọi API stop bằng phiên hiện tại và cảnh báo khi không xác nhận được.
+được hiển thị; capture local tiếp tục. Owner bấm chia sẻ lại để lấy cùng PIN và kết nối lại từ sequence
+đã commit; event đang chờ trong outbox được xử lý theo revision, không tự backfill nội dung local khác.
+Stop/logout đóng publisher. Nếu có outbox, extension gửi các event chờ rồi gửi `meeting.end`;
+khi không xác nhận được thì giữ outbox, cảnh báo và cho thử lại, không ép kết thúc bằng API stop.
+Nếu không có outbox, extension dùng API stop, chẳng hạn khi share đang paused.
 
 Pause/resume và tạo share không chạy chồng nhau; stop/logout chờ thao tác đang chạy rồi kết thúc meeting,
 không chuyển stop thành pause. Mất socket chỉ báo mất kết nối, không tự đặt trạng thái paused.
@@ -218,25 +220,24 @@ chưa chạy, không đánh dấu đã nghiệm thu concurrency/migration hoặc
 ## Kiến trúc realtime và xem lại cuộc họp — đã chốt
 
 - Giữ `apps/realtime` là service Node.js/Fastify độc lập với Next.js web, nhưng giai đoạn này chạy tối đa **một instance/một process** realtime, kể cả khi rollout. Không dùng autoscaling hoặc chạy instance cũ/mới đồng thời. Web xử lý đăng nhập, API quản lý cuộc họp/share, xác thực PIN và quyền đọc; realtime xử lý kết nối dài hạn từ publisher và SSE viewer. Hai service dùng chung PostgreSQL và `@lst/protocol`.
-- Extension gửi event có version qua WebSocket `/v1/publish`. Realtime ghi nội dung, event phục vụ replay và sequence theo meeting trong cùng transaction PostgreSQL; ACK chỉ sau commit. Sau commit, cùng process phát event tới các SSE subscriber của meeting bằng registry trong bộ nhớ. Retry/resume dùng sequence để tránh ghi trùng.
+- Extension gửi event có version qua WebSocket `/v1/publish`. Realtime ghi nội dung, event phục vụ replay và sequence theo meeting trong cùng transaction PostgreSQL; ACK chỉ sau commit. Viewer protocol 3 trở lên có thể nhận nội dung trước commit; viewer protocol 1–2 nhận nội dung sau commit. Event phát sớm có thể mất và không dùng làm cursor bền vững. Retry/resume dùng sequence để tránh ghi trùng.
 - SSE là phương thức phát nội dung live tới viewer. Không bổ sung Redis Pub/Sub, message broker hay service mới cho luồng realtime. Registry trong bộ nhớ chỉ chứa kết nối đang hoạt động, không phải nguồn dữ liệu chuẩn; khi reconnect, dùng `Last-Event-ID`/sequence để đọc phần thiếu từ PostgreSQL. Nếu event replay đã hết hạn, gửi snapshot mới nhất quán.
 - Event phục vụ replay có thời hạn **24 giờ tính từ khi event được ghi**; event hết hạn không được replay và phải được dọn khỏi DB. Cơ chế dọn và chính sách backup phải được thiết kế trong giới hạn một process realtime, không thêm service. Event replay có thể chứa nội dung cuộc họp, không phải usage event; bảo vệ như nội dung và không log payload. Snapshot fallback và lịch sử owner vẫn tuân thủ các quyền, retention tương ứng.
 - Đăng ký subscriber trước khi đọc snapshot cùng mốc sequence nhất quán; sau snapshot phát các event lớn hơn mốc, loại trùng theo sequence. Nếu phát event thất bại hoặc không đảm bảo tính liên tục, đóng SSE để viewer reconnect và đồng bộ lại từ PostgreSQL; không âm thầm bỏ sót event.
-- API web có thể kết thúc meeting hoặc thu hồi share trực tiếp trong DB mà không qua process realtime. Realtime phải kiểm tra định kỳ trạng thái/phiên/quyền từ DB và trước khi phát nội dung, ngắt kết nối khi không còn hợp lệ; không phụ thuộc notification qua Redis. Chốt khoảng kiểm tra tối đa và kiểm thử thời gian thu hồi trước rollout; lỗi kiểm tra không được tiếp tục cấp nội dung.
+- API web có thể kết thúc meeting hoặc thu hồi share trực tiếp trong DB mà không qua process realtime. Publisher kiểm tra trạng thái meeting/share và revision định kỳ và trước event. Protocol 1–2 kiểm tra liên tục phiên, entitlement và grant viewer; protocol 3 trở lên chỉ kiểm tra các quyền này khi kết nối. Vì vậy việc thu hồi phiên, entitlement hoặc grant không ngắt ngay kết nối protocol 3 trở lên; thay đổi chỉ áp dụng khi kết nối lại. Lỗi kiểm tra đang được thực hiện phải fail closed.
 - Một instance là điểm lỗi đơn: restart/deploy làm gián đoạn mọi kết nối live, không đảm bảo high availability. Extension và viewer phải tự reconnect, hiển thị trạng thái mất kết nối, replay event đã lưu; event tạm không bền có thể mất. Cần kiểm thử restart, giới hạn bộ nhớ/kết nối và theo dõi lỗi. Việc mở rộng nhiều instance/broker là quyết định riêng về sau.
 - PIN chỉ dùng để mở quyền xem qua API web. API xác minh PIN rồi cấp quyền xem ngắn hạn, chỉ đọc, giới hạn theo meeting; không đặt PIN hay access token trong URL/log. Viewer công khai bị ngắt/từ chối khi meeting kết thúc.
 - Chủ cuộc họp được xem lại nội dung đã lưu trong `/app/meetings` sau khi kết thúc, theo permission và `history.retention_days`. Chỉ dữ liệu phát sinh sau khi server chấp nhận chia sẻ mới có trên web; phiên không chia sẻ và transcript phát sinh trước thời điểm chia sẻ vẫn chỉ có ở extension.
 
-**Khoảng cách với đích V1:** luồng PR 10 được mô tả ở trên; vẫn còn cổng vận hành và xác minh PostgreSQL.
-Public viewer hiện trả snapshot qua API, chưa phát SSE; API hiện có thể cho xem meeting đã kết thúc
-theo cờ share, cần chặn public access khi meeting ended. API `/app/meetings` đã có danh sách/chi tiết/nội dung
+**Khoảng cách với đích V1:** public viewer đã có SSE, snapshot và replay cơ bản; vẫn cần nghiệm thu đầy đủ
+khả năng khôi phục, tải thực tế và vận hành. API `/app/meetings` đã có danh sách/chi tiết/nội dung
 owner và áp dụng retention.
 
 ### Luồng realtime hiện tại và giới hạn
 
 Mã nguồn: [WebSocket server](../../apps/realtime/src/server.ts) và
 [database adapter](../../apps/realtime/src/persistence.ts).
-SSE/fan-out/replay trong kiến trúc đích bên trên thuộc PR 11, chưa được bổ sung trong PR 10.
+SSE/fan-out/replay đã có ở mức cơ bản; việc nghiệm thu toàn diện thuộc PR 11.
 
 1. `/v1/publish` nhận JSON qua WebSocket, validate bằng protocol schema và kiểm tra phiên bản
    khi nhận `hello`. `authenticate` đối chiếu token phiên extension trong DB; `openSession`
@@ -245,9 +246,10 @@ SSE/fan-out/replay trong kiến trúc đích bên trên thuộc PR 11, chưa đ�
 2. Token phiên device phải còn hạn, chưa consumed/revoked, thiết bị/user còn hợp lệ. Quyền dùng
    cùng cờ `AUTH_ROLE_ID_READ_ENABLED` như web, admin baseline và override chưa hết hạn;
    user/role không hợp lệ bị từ chối. Luôn yêu cầu cả `publish.live` và `share.pin_link`.
-3. Event được xử lý tuần tự theo từng socket. Kiểm tra lại phiên, owner, meeting live,
-   share enabled/chưa hết hạn và entitlement trước event có sequence, kể cả duplicate; khi idle
-   kiểm tra mỗi 5 giây. DB lỗi/timeout thì fail closed, không chờ event kế tiếp để thu hồi.
+3. Event được xử lý tuần tự theo từng socket. Kiểm tra owner, meeting live và trạng thái/revision share
+   trước event có sequence, kể cả duplicate, và định kỳ khi idle. Protocol 1–2 kiểm tra thêm phiên và
+   entitlement; protocol 3 trở lên chỉ kiểm tra hai yếu tố này khi kết nối. DB lỗi/timeout trong
+   các kiểm tra đang thực hiện thì fail closed.
    Trong transaction, khóa hàng meeting để tuần tự hóa các writer.
    Sequence đã ghi chỉ được ACK lại nếu nhận dạng event trùng; sequence bị hổng, trùng khác nội dung
    hoặc không có dữ liệu đối chiếu làm rollback và đóng socket. Sau đó client cần kết nối lại để lấy
@@ -263,18 +265,18 @@ Pause/resume khóa meeting trước share, cập nhật revision và ghi lifecyc
 ID, thời gian DB và `afterSeq` là `lastSeq` dưới khóa. Cùng meeting, thứ tự hợp nhất là content theo
 sequence, rồi các lifecycle có `afterSeq` bằng sequence đó theo revision, tiếp theo là content sequence
 kế tiếp. Nhiều lifecycle có thể cùng `afterSeq`; không dùng timestamp làm khóa sắp xếp. PR 11 phải
-dùng thứ tự này và ID lifecycle để replay/loại trùng; hiện chưa có cơ chế replay/fan-out.
-Migration không tạo lifecycle giả cho trạng thái trước đó; viewer tương lai phải lấy trạng thái hiện tại
+dùng thứ tự này và ID lifecycle để replay/loại trùng; cơ chế hiện có vẫn cần nghiệm thu đầy đủ.
+Migration không tạo lifecycle giả cho trạng thái trước đó; viewer phải lấy trạng thái hiện tại
 từ snapshot khi không có lịch sử lifecycle, không suy diễn lịch sử từ revision.
 
 Nhận dạng event là digest của JSON đã chuẩn hóa thứ tự key, dùng để kiểm tra retry chứ không phải
 event log replay. Digest có thể phản ánh nội dung nhạy cảm: bảo vệ như dữ liệu meeting, không log,
 giữ theo vòng đời meeting và xóa theo cascade khi meeting bị xóa. Lifecycle cũng xóa theo meeting.
-Chính sách replay 24 giờ ở trên vẫn áp dụng cho event log có payload sẽ được triển khai ở PR 11.
+Chính sách replay 24 giờ ở trên áp dụng cho event log có payload.
 
-**Chưa có:** event log replay 24 giờ và SSE/fan-out. Khoảng 5 giây là lịch kiểm tra idle,
-timeout kiểm tra/lưu là 5 giây; thu hồi idle có thể cần gần 10 giây cộng độ trễ scheduler,
-không phải cam kết thu hồi trong đúng 5 giây. Timeout không hủy được thao tác DB/commit đã
+Khoảng 5 giây là lịch kiểm tra idle, timeout kiểm tra/lưu là 5 giây; với protocol 1–2,
+thu hồi idle có thể cần gần 10 giây cộng độ trễ scheduler, không phải cam kết thu hồi trong đúng
+5 giây. Protocol 3 trở lên không kiểm tra lại phiên/entitlement trên kết nối đã mở. Timeout không hủy được thao tác DB/commit đã
 dispatch; transaction kiểm tra cancellation trước commit, nhưng vẫn cần kiểm chứng cạnh tranh
 trên PostgreSQL thật. Không hỗ trợ publisher token một giờ cũ.
 

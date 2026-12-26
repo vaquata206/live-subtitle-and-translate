@@ -1,6 +1,12 @@
 # Lộ trình PR V1
 
+> Tài liệu này được giữ làm tham khảo lịch sử, không còn là nơi theo dõi tiến độ task.
+> Công việc tiếp theo được quản lý tại [GitHub Issues](https://github.com/vaquata206/live-subtitle-and-translate/issues).
+> Trạng thái và thứ tự PR bên dưới có thể không còn cập nhật; xem issue để biết phạm vi và phụ thuộc hiện hành.
+
 Mỗi mục dưới đây là **một PR độc lập**. Các PR không được bỏ test denied-path cho permission/entitlement. Mọi migration sinh bằng `corepack pnpm --filter @lst/db db:generate`; không sửa migration đã áp dụng bằng tay. Chiến lược ưu tiên additive/backfill; không drop cột `users.role` enum trong V1 rollout đầu.
+
+Kế hoạch và task quản lý tài khoản người dùng được theo dõi riêng tại [user-account-management-tasks.md](./user-account-management-tasks.md).
 
 ## Theo dõi tính năng chia sẻ cuộc họp
 
@@ -15,7 +21,7 @@ Trạng thái dưới đây chỉ áp dụng cho phạm vi chia sẻ realtime, k
 | Tạm dừng/tiếp tục chia sẻ cùng meeting (PR 10a)             | Đã kiểm thử 10a.1–10a.4                     | Backend, lifecycle và kiểm thử PostgreSQL đã có; trải nghiệm end-to-end còn phụ thuộc 10b và PR 11.                                                                                                              |
 | Trạng thái và bố cục màn hình Chia sẻ extension (PR 10b)    | Đã triển khai — chờ nghiệm thu trình duyệt  | Khôi phục trạng thái share, ẩn nút tạo share khi đang share, thêm dừng/tiếp tục; QR → URL → PIN, hỗ trợ panel hẹp và sao chép URL.                                                                               |
 | Replay và viewer SSE (PR 5/11)                              | Chưa hoàn tất                               | Đã có snapshot, SSE và replay cơ bản; cơ chế reconnect/replay chưa được nghiệm thu đầy đủ.                                                                                                                       |
-| Chính sách vận hành trước rollout                           | ROLLOUT BLOCKED                             | Chưa chốt thời hạn/xóa PIN và backup; đã duyệt kiểm tra publisher mỗi 5 giây + trước event, fail closed. Replay thuộc PR 11.                                                                                     |
+| Chính sách vận hành trước rollout                           | Đã chốt chính sách PIN/backup               | PIN được bảo vệ như dữ liệu thông thường; backup tối đa 7 ngày theo decisions. Vẫn cần nghiệm thu vận hành và phục hồi theo protocol đang dùng.                                                                  |
 
 Viewer hiển thị tên host, danh sách người nói và số kết nối viewer đang hoạt động trên một tiến trình realtime (mỗi tab là một kết nối; không phải số người dùng duy nhất), nhưng không hiển thị người đang nói. Tên quá giới hạn 80 ký tự của giao thức được rút gọn khi chia sẻ và extension thông báo cho người dùng. Phụ đề tạm chỉ hiển thị trong extension, không được truyền lên realtime. Tên người nói được đồng bộ cùng nội dung cuối hoặc khi đổi tên.
 
@@ -221,10 +227,10 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 - Nút chỉ dùng được với phiên đang hoạt động. Chưa đăng nhập thì thông báo yêu cầu đăng nhập; thiếu `publish.live` hoặc `share.pin_link` thì thông báo không đủ quyền.
 - Chỉ kiểm tra entitlement và tạo share khi người dùng bấm chia sẻ; không tự publish khi đăng nhập. API và realtime dùng cùng token phiên extension, không cấp publisher token riêng.
-- Realtime kiểm tra phiên hợp lệ, owner, share live/đang bật và cả hai entitlement khi handshake/resume; đóng kết nối đang mở nếu phiên hết hạn/bị thu hồi, quyền bị thu hồi hoặc meeting kết thúc.
+- Realtime kiểm tra phiên hợp lệ, owner, share live/đang bật và cả hai entitlement khi handshake/resume. Protocol 1–2 kiểm tra lại phiên/entitlement trên kết nối đang mở; protocol 3 trở lên chỉ áp dụng thay đổi khi kết nối lại. Trạng thái meeting/share và revision vẫn được kiểm tra trên kết nối publisher.
 - Server là nơi quyết định quyền; các nhánh denied không tạo share, không mở publisher và không gửi transcript ra web. Phiên ghi âm cục bộ vẫn tiếp tục.
 - Khi được phép, server tạo/định danh meeting, tạo PIN CSPRNG 6–12 chữ số, lưu PIN gốc cùng hash có salt và trả link/PIN cho owner. Retry cùng `clientMeetingId` kể cả đồng thời hoặc mất response trả cùng meeting/slug/PIN khi share vẫn live; không kích hoạt lại share ended/thu hồi.
-- Giới hạn đọc PIN gốc cho owner đã xác thực; không đưa PIN/token vào log, URL hoặc metadata công khai. Giữ PIN gốc cả sau khi share kết thúc/thu hồi; xác định bảo vệ DB/backup và thời hạn lưu/xóa tối đa trước rollout. Không triển khai đổi PIN.
+- Giới hạn đọc PIN gốc cho owner đã xác thực; không đưa PIN/token vào log, URL hoặc metadata công khai. Giữ PIN gốc cả sau khi share kết thúc/thu hồi; áp dụng chính sách DB/backup cho dữ liệu thông thường theo decisions. Không triển khai đổi PIN.
 - Migration additive; theo quyết định đã duyệt khi chưa có người dùng, cập nhật web/realtime/extension đồng bộ sang HTTP/auth mới, không hỗ trợ publisher token cũ. WebSocket vẫn nhận wire 1/2 theo `MIN_SUPPORTED_PROTOCOL`. Không có luồng khôi phục PIN cũ; request chứa `legacyPin` bị từ chối. Share chỉ có hash nhưng thiếu PIN gốc trả conflict, không đổi PIN/nới quyền. Không sửa migration đã áp dụng.
 - Xử lý endpoint web hiện có thể ghi đè `pinHash`: bảo đảm PIN gốc và hash nhất quán, không âm thầm đổi PIN; thiết kế tương thích và kế hoạch rollout/rollback trước khi thay đổi hành vi.
 - Chỉ gửi segment phát sinh sau khi server chấp nhận chia sẻ; không đồng bộ ngược transcript đã có trước đó trong phiên.
@@ -246,7 +252,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 - **Dừng chia sẻ** là tạm dừng publish, không dừng capture local, không đặt meeting thành `ended`, không thu hồi share.
 - **Tiếp tục chia sẻ** chỉ do owner chủ động yêu cầu, giữ `ownerId + clientMeetingId`, meeting ID, slug và PIN. Pause/resume không tạo meeting mới, không tăng số meeting thống kê; meeting paused vẫn live và vẫn chiếm một slot `meetings.live_concurrent` theo cách đếm hiện tại.
-- Viewer được giữ/xem lại nội dung đã chia sẻ trước khi pause, nhưng không nhận nội dung mới. Khi resume, viewer nhận tiếp mà không nhập lại PIN hoặc reload nếu quyền xem còn hợp lệ.
+- Viewer được giữ/xem lại nội dung đã chia sẻ trước khi pause, không nhận nội dung phát sinh trong khoảng paused. Event đã được nhận để phát sớm trước pause có thể vẫn đang đến viewer protocol 3 trở lên. Khi resume, viewer nhận tiếp mà không nhập lại PIN hoặc reload nếu quyền xem còn hợp lệ.
 - Không gửi bù nội dung phát sinh trong lúc paused. Mỗi lần resume thiết lập mốc consent mới; segment bắt đầu trước mốc này nhưng finalize muộn và bản dịch/nội dung phụ thuộc không được gửi lọt.
 - Dừng capture, đóng tab đang capture hoặc đăng xuất vẫn đi qua luồng kết thúc meeting thật hiện có; không chuyển ngầm các thao tác này thành pause. Meeting ended, share revoked/hết hạn hoặc mất quyền không được resume.
 
@@ -265,7 +271,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 **Tiến độ 10a.4:** Đã giữ `meeting.end` và fallback stop, xác minh stop meeting paused trên Neon test, đối chiếu trạng thái khi response không chắc chắn và kiểm thử lỗi/cạnh tranh trong extension. Dấu cleanup chỉ tồn tại trong phiên trình duyệt; chưa nghiệm thu UI, viewer SSE/replay hoặc end-to-end, không phát hành trước 10b và PR 11.
 
-**Test bắt buộc:** owner/cross-owner, chưa đăng nhập, thiếu từng entitlement khi resume, owner vẫn dừng được khi quyền publish vừa bị thu hồi; pause/resume lặp lại và song song, stale request/revision, nhiều publisher và queued/in-flight event; DB lỗi/timeout/mất response; không phát nội dung paused hoặc backfill khi resume; cùng meeting/slug/PIN và đúng số meeting/quota sau nhiều lần bật/tắt; ended/revoked/expired không bị hồi sinh; stop capture/logout khi paused vẫn kết thúc được meeting; upgrade migration và kiểm thử transaction trên PostgreSQL test.
+**Test bắt buộc:** owner/cross-owner, chưa đăng nhập, thiếu từng entitlement khi resume, owner vẫn dừng được khi quyền publish vừa bị thu hồi; pause/resume lặp lại và song song, stale request/revision, nhiều publisher và queued/in-flight event; DB lỗi/timeout/mất response; không commit nội dung revision cũ sau pause hoặc backfill nội dung paused khi resume, đồng thời kiểm tra giới hạn event phát sớm đang trên đường tới viewer protocol 3 trở lên; cùng meeting/slug/PIN và đúng số meeting/quota sau nhiều lần bật/tắt; ended/revoked/expired không bị hồi sinh; stop capture/logout khi paused vẫn kết thúc được meeting; upgrade migration và kiểm thử transaction trên PostgreSQL test.
 
 **Dự kiến chạm:** `packages/protocol`, `packages/db` nếu cần migration additive, API extension/share ở web, `apps/realtime`, logic publisher/background extension và tests. Không đổi auth, billing hoặc giá trị entitlement; không thêm service/broker.
 
@@ -314,20 +320,20 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - Viewer vẫn không yêu cầu đăng nhập, nhưng luôn yêu cầu PIN 6–12 chữ số hợp lệ của đúng cuộc họp để xem nội dung.
 - Liên kết chia sẻ còn hiệu lực của cuộc họp đã kết thúc hiển thị màn hình kết thúc ngay, không cần PIN; API trạng thái không trả tiêu đề, nội dung hoặc grant. Liên kết bị tắt, hết hạn, thiếu PIN hoặc không còn entitlement không tiết lộ trạng thái này. Nếu không kiểm tra được trạng thái, viewer báo lỗi và cho thử lại.
 - Sau khi PIN hợp lệ, server cấp quyền xem ngắn hạn, chỉ đọc, giới hạn theo meeting; PIN/access token không nằm trong URL hoặc log.
-- Tối đa một instance/một process realtime, kể cả khi rollout. Sau DB commit, realtime phát event qua SSE tới registry subscriber theo meeting trong bộ nhớ; không bổ sung Redis Pub/Sub, broker hoặc service khác cho luồng này.
+- Tối đa một instance/một process realtime, kể cả khi rollout. Viewer protocol 3 trở lên có thể nhận nội dung qua SSE trước DB commit; viewer protocol 1–2 nhận sau commit. Event phát sớm có thể mất và không dùng làm cursor bền vững. Không bổ sung Redis Pub/Sub, broker hoặc service khác cho luồng này.
 - Viewer nhận snapshot nhất quán cùng mốc sequence rồi event mới qua SSE; đăng ký subscriber trước snapshot và loại trùng theo sequence để không mất event ở ranh giới. SSE reconnect dùng `Last-Event-ID` để replay event chưa quá 24 giờ từ PostgreSQL; nếu event hết hạn hoặc không còn, gửi snapshot mới.
 - Khi event không phát được hoặc luồng mất tính liên tục, ngắt SSE để client reconnect và đồng bộ lại; giới hạn bộ nhớ/đệm của subscriber chậm. Extension/viewer tự reconnect sau service restart và hiển thị trạng thái kết nối.
-- Kiểm tra trạng thái/phiên/quyền từ DB định kỳ và trước khi phát nội dung để phát hiện meeting/share bị kết thúc hoặc thu hồi bởi API web, kể cả khi không có event mới; chốt khoảng thu hồi tối đa trước rollout. Lỗi kiểm tra phải ngừng cấp nội dung.
+- Publisher kiểm tra trạng thái meeting/share và revision định kỳ và trước event. Protocol 1–2 kiểm tra liên tục phiên, entitlement và grant viewer; protocol 3 trở lên chỉ kiểm tra các quyền này khi kết nối. Lỗi kiểm tra đang được thực hiện phải ngừng cấp nội dung.
 - Server từ chối trước khi trả metadata/content nếu PIN sai, share không hợp lệ, entitlement không còn hợp lệ hoặc meeting đã ended; không dựa vào trạng thái UI phía client.
 - Viewer đang mở bị ngắt hoặc không nhận thêm nội dung khi meeting kết thúc; reload/reconnect sau khi ended cũng bị từ chối, kể cả share cũ có cờ cho phép xem transcript sau họp.
 - Viewer đang mở giữ nội dung đã nhận và hiển thị trạng thái kết thúc. Trên màn hình rộng, thanh chia có thể kéo hoặc điều chỉnh bằng bàn phím giữa timeline và thông tin cuộc họp; màn hình nhỏ xếp dọc. Danh sách speaker hiển thị dạng tag; số viewer là số kết nối trên process realtime, không phải số người duy nhất. Khu vực Tóm tắt & Biên bản chỉ hiển thị nội dung sẵn có, công cụ tạo nội dung sẽ bổ sung sau.
 - **Bổ sung theo PR 10a/10b:** phân biệt meeting live đang chia sẻ, live nhưng paused, và ended/revoked/expired. Khi paused và quyền/PIN còn hợp lệ, viewer giữ snapshot đã nhận và người mở/reload link vẫn xem được snapshot trước pause; không nhận hoặc replay nội dung local phát sinh trong lúc paused.
 - Viewer hiển thị thông báo và dòng log nghiệp vụ có thời gian cho **Chia sẻ đã tạm dừng/đóng**, **Chia sẻ đã tiếp tục**, **Cuộc họp đã kết thúc**. Chỉ dùng trạng thái ended khi meeting thực sự kết thúc, không đổi meeting thành ended để thể hiện pause. Đây là log trên UI, không ghi nội dung/PIN/token vào console hoặc log server.
-- SSE khi paused vẫn nhận được lifecycle/control event (hoặc reconnect an toàn vào chế độ chỉ-control). Resume phải thông báo và tiếp tục nhận dữ liệu mới tự động, không reload/nhập lại PIN nếu grant vẫn hợp lệ; grant hết hạn phải được gia hạn/xác thực theo luồng quyền xem, không bỏ qua kiểm tra. Không phát lại transcript cục bộ thuộc khoảng pause.
-- Lifecycle event và content dùng thứ tự/revision bền vững, nhận snapshot/replay không mất hoặc nhân đôi dòng log. Thay đổi pause/resume từ API web phải đến được viewer cả khi không có event transcript; giữ cơ chế một process, kiểm tra DB định kỳ/trước phát và fail closed.
+- SSE khi paused vẫn nhận được lifecycle/control event (hoặc reconnect an toàn vào chế độ chỉ-control). Resume phải thông báo và tiếp tục nhận dữ liệu mới tự động, không reload/nhập lại PIN nếu grant vẫn hợp lệ. Grant được kiểm tra lại khi kết nối; protocol 3 trở lên không kiểm tra lại grant trên kết nối đang mở. Không phát lại transcript cục bộ thuộc khoảng pause.
+- Lifecycle event và content dùng thứ tự/revision bền vững, nhận snapshot/replay không mất hoặc nhân đôi dòng log. Thay đổi pause/resume từ API web phải đến được viewer cả khi không có event transcript; giữ cơ chế một process và fail closed với các kiểm tra DB được thực hiện.
 - Trang chi tiết riêng của owner tiếp tục tuân theo permission và `history.retention_days`; thay đổi này chỉ giới hạn public viewer.
 
-**Test bắt buộc:** PIN đúng/sai, meeting live/paused/ended, entitlement thu hồi, link/PIN bị từ chối sau khi kết thúc, nhiều viewer nhận event trên một process không reload, snapshot/stream race không mất hoặc trùng event, lỗi phát event và subscriber chậm, restart/reconnect/replay hoặc snapshot fallback, viewer đang mở khi stop, không rò content qua lỗi/metadata/API, retention của owner không đổi. Thêm chuỗi nhiều lần share → pause → resume → end: giữ snapshot khi paused, mở/reload link khi paused, nhận thông báo/log đúng thứ tự không trùng, không có nội dung thuộc khoảng pause, resume không reload và grant hết hạn/thu hồi không được bypass.
+**Test bắt buộc:** PIN đúng/sai, meeting live/paused/ended, entitlement thu hồi, link/PIN bị từ chối sau khi kết thúc, nhiều viewer nhận event trên một process không reload, snapshot/stream race không mất hoặc trùng event, lỗi phát event và subscriber chậm, restart/reconnect/replay hoặc snapshot fallback, viewer đang mở khi stop, không rò content qua lỗi/metadata/API, retention của owner không đổi. Thêm chuỗi nhiều lần share → pause → resume → end: giữ snapshot khi paused, mở/reload link khi paused, nhận thông báo/log đúng thứ tự không trùng, không backfill nội dung thuộc khoảng pause và resume không reload. Kiểm tra grant hết hạn/thu hồi khi kết nối lại và sự khác biệt giữa protocol 1–2 và 3 trở lên với kết nối đang mở.
 
 **Dự kiến chạm:** `apps/web/src/app/m/[slug]/`, `apps/web/src/app/api/public/meetings/`, `apps/realtime/src/`, protocol/tests/e2e.
 

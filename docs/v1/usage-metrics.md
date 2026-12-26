@@ -2,6 +2,9 @@
 
 **Trạng thái:** contract theo quyết định V1. Không hiển thị số liệu mẫu.
 
+Phạm vi xây dựng nguồn STT/LLM managed phía server chưa được chốt; chưa lập issue writer usage
+cho đến khi có quyết định về nguồn dữ liệu này.
+
 ## Chỉ số Dashboard
 
 | Chỉ số          | Định nghĩa đề xuất                                                                                                                          | Nguồn/đơn vị                                                                                                                                           | Ghi nhận                                                                                          |
