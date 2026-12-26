@@ -404,6 +404,11 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(endedTab).toBeFocused();
     await expect(endedTab).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText('Synthetic ended 0')).toBeVisible();
+    await page.keyboard.press('Tab');
+    const panel = page.getByRole('tabpanel', { name: 'Đã kết thúc' });
+    await expect(panel).toBeFocused();
+    await expect(panel).toHaveCSS('outline-style', 'solid');
+    await expect(panel).toHaveCSS('outline-width', '2px');
     expect(queries).toContain('?status=ended&limit=21&offset=0');
     await expectNoAccessibilityViolations(page);
     expect(
