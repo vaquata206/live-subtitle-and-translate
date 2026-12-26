@@ -421,7 +421,7 @@ describe('role schema upgrade (integration)', () => {
     expect(grants).toEqual(expectedGrants);
   });
 
-  it('can rerun seed and backfill SQL without duplicates and fills a newly null role_id', async () => {
+  it('can rerun the current permission seed without duplicates', async () => {
     if (!client) throw new Error('Upgrade database was not initialized');
 
     const getSeedSnapshot = async () => {
@@ -440,25 +440,164 @@ describe('role schema upgrade (integration)', () => {
       return { roles, permissions, grants };
     };
     const initialSeed = await getSeedSnapshot();
-    const seedSql = readFileSync(resolve(migrationsFolder, '0003_seed_builtin_roles_permissions.sql'), 'utf8');
+    const seedSql = readFileSync(resolve(migrationsFolder, '0013_account_management_permission_seed.sql'), 'utf8');
 
     await client.unsafe(seedSql);
     expect(await getSeedSnapshot()).toEqual(initialSeed);
+  });
+});
 
-    await client.unsafe('UPDATE users SET role_id = NULL WHERE id = $1', [fixtureUsers[0].id]);
-    await client.unsafe(seedSql);
+describe('account state and management permission upgrade (integration)', () => {
+  let temporaryDatabase: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
+  let migrationSubset: Awaited<ReturnType<typeof createMigrationFolderThrough>> | undefined;
+  let client: ReturnType<typeof postgres> | undefined;
+  let existingAccounts: { id: string; email: string; name: string | null; role: string; role_id: string }[];
+  let existingGrants: { role_key: string; permission_key: string }[];
 
-    const backfilled = await client.unsafe<{ role_id: string | null; role_key: string | null }[]>(
-      `
-      SELECT u.role_id, r.key AS role_key
-      FROM users AS u
-      LEFT JOIN roles AS r ON r.id = u.role_id
-      WHERE u.id = $1
-    `,
-      [fixtureUsers[0].id],
+  const migrationsFolder = resolve(import.meta.dirname, '../drizzle');
+  const userId = '00000000-0000-4000-8000-000000000121';
+  const adminId = '00000000-0000-4000-8000-000000000122';
+  const customRoleId = '00000000-0000-4000-8000-000000000123';
+
+  beforeAll(async () => {
+    temporaryDatabase = await createTemporaryDatabase();
+    client = postgres(temporaryDatabase.url, { max: 1, prepare: false });
+    const db = drizzle(client);
+
+    try {
+      await client.unsafe(readFileSync(resolve(import.meta.dirname, '../sql/000_extensions.sql'), 'utf8'));
+      migrationSubset = await createMigrationFolderThrough(migrationsFolder, '0011_flawless_fixer');
+      await migrate(db, { migrationsFolder: migrationSubset.folder });
+
+      await client.unsafe(
+        `INSERT INTO users (id, email, name, role, role_id)
+         SELECT $1, $2, 'Existing user', 'user'::user_role, id FROM roles WHERE key = 'user'`,
+        [userId, 'synthetic-account-state-user@example.test'],
+      );
+      await client.unsafe(
+        `INSERT INTO users (id, email, name, role, role_id)
+         SELECT $1, $2, 'Existing admin', 'admin'::user_role, id FROM roles WHERE key = 'admin'`,
+        [adminId, 'synthetic-account-state-admin@example.test'],
+      );
+      await client.unsafe(
+        `INSERT INTO roles (id, key, name, is_system)
+         VALUES ($1, 'synthetic-account-manager', 'Synthetic account manager', false)`,
+        [customRoleId],
+      );
+      await client.unsafe(
+        `INSERT INTO role_permissions (role_id, permission_key)
+         VALUES ($1, 'users.read')`,
+        [customRoleId],
+      );
+
+      existingAccounts = await client.unsafe(
+        `SELECT id, email, name, role::text AS role, role_id
+         FROM users WHERE id IN ($1, $2) ORDER BY id`,
+        [userId, adminId],
+      );
+      existingGrants = await client.unsafe(
+        `SELECT r.key AS role_key, rp.permission_key
+         FROM role_permissions AS rp
+         JOIN roles AS r ON r.id = rp.role_id
+         ORDER BY r.key, rp.permission_key`,
+      );
+      await migrate(db, { migrationsFolder });
+    } catch (error) {
+      try {
+        await client.end();
+      } finally {
+        client = undefined;
+        await migrationSubset?.cleanup();
+        migrationSubset = undefined;
+        await temporaryDatabase.cleanup();
+        temporaryDatabase = undefined;
+      }
+      throw error;
+    }
+  }, 120_000);
+
+  afterAll(async () => {
+    try {
+      await client?.end();
+    } finally {
+      client = undefined;
+      await migrationSubset?.cleanup();
+      migrationSubset = undefined;
+      await temporaryDatabase?.cleanup();
+      temporaryDatabase = undefined;
+    }
+  });
+
+  it('preserves existing users and defaults old and new accounts to active', async () => {
+    if (!client) throw new Error('Account state upgrade database was not initialized');
+
+    const upgradedAccounts = await client.unsafe(
+      `SELECT id, email, name, role::text AS role, role_id, account_status::text AS account_status
+       FROM users WHERE id IN ($1, $2) ORDER BY id`,
+      [userId, adminId],
     );
-    expect(backfilled[0]).toEqual(expect.objectContaining({ role_key: 'user' }));
-    expect(backfilled[0]?.role_id).not.toBeNull();
-    expect(await getSeedSnapshot()).toEqual(initialSeed);
+    expect(upgradedAccounts).toEqual(existingAccounts.map((account) => ({ ...account, account_status: 'active' })));
+
+    const newUserId = '00000000-0000-4000-8000-000000000124';
+    await client.unsafe('INSERT INTO users (id, email) VALUES ($1, $2)', [
+      newUserId,
+      'synthetic-new-account@example.test',
+    ]);
+    const [newAccount] = await client.unsafe<{ account_status: string }[]>(
+      'SELECT account_status::text AS account_status FROM users WHERE id = $1',
+      [newUserId],
+    );
+    expect(newAccount?.account_status).toBe('active');
+  });
+
+  it('keeps catalog, built-in matrix, and custom grants correct when the seed repeats', async () => {
+    if (!client) throw new Error('Account state upgrade database was not initialized');
+
+    const catalogRows = await client.unsafe<{ key: string; description: string; catalog_version: number }[]>(
+      'SELECT key, description, catalog_version FROM permissions ORDER BY key',
+    );
+    const expectedCatalog = Object.entries(permissionCatalog)
+      .map(([key, description]) => ({ key, description, catalog_version: PERMISSION_CATALOG_VERSION }))
+      .sort((left, right) => left.key.localeCompare(right.key));
+    expect(catalogRows).toEqual(expectedCatalog);
+
+    const grants = await client.unsafe<{ role_key: string; permission_key: string }[]>(`
+      SELECT r.key AS role_key, rp.permission_key
+      FROM role_permissions AS rp
+      JOIN roles AS r ON r.id = rp.role_id
+      ORDER BY r.key, rp.permission_key
+    `);
+    expect(grants.filter(({ permission_key }) => permission_key !== 'user.manage')).toEqual(existingGrants);
+    expect(grants.filter(({ permission_key }) => permission_key === 'user.manage')).toEqual([
+      { role_key: 'admin', permission_key: 'user.manage' },
+    ]);
+
+    const matrix = readPermissionMatrixDefaults();
+    expect([...defaultRolePermissions.user].sort()).toEqual(matrix.user);
+    expect([...defaultRolePermissions.admin].sort()).toEqual(matrix.admin);
+    const builtInGrants = grants.filter(({ role_key }) => role_key === 'admin' || role_key === 'user');
+    const expectedBuiltInGrants = (['admin', 'user'] as const)
+      .flatMap((roleKey) =>
+        matrix[roleKey].map((permissionKey) => ({ role_key: roleKey, permission_key: permissionKey })),
+      )
+      .sort(
+        (left, right) =>
+          left.role_key.localeCompare(right.role_key) || left.permission_key.localeCompare(right.permission_key),
+      );
+    expect(builtInGrants).toEqual(expectedBuiltInGrants);
+
+    const snapshot = { catalogRows, grants };
+    const seedSql = readFileSync(resolve(migrationsFolder, '0013_account_management_permission_seed.sql'), 'utf8');
+    await client.unsafe(seedSql);
+    const repeatedCatalogRows = await client.unsafe(
+      'SELECT key, description, catalog_version FROM permissions ORDER BY key',
+    );
+    const repeatedGrants = await client.unsafe<{ role_key: string; permission_key: string }[]>(`
+      SELECT r.key AS role_key, rp.permission_key
+      FROM role_permissions AS rp
+      JOIN roles AS r ON r.id = rp.role_id
+      ORDER BY r.key, rp.permission_key
+    `);
+    expect({ catalogRows: repeatedCatalogRows, grants: repeatedGrants }).toEqual(snapshot);
   });
 });

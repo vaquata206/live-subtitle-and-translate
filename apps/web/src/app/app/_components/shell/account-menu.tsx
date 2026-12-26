@@ -36,7 +36,7 @@ export function AccountMenu({ userName, roleLabel }: { userName: string; roleLab
 
   return (
     <details ref={accountRef} className={styles.account}>
-      <summary className={styles.accountTrigger} aria-label={`Tài khoản: ${userName} Vai trò: ${roleLabel}`}>
+      <summary className={styles.accountTrigger} aria-label={`Tài khoản: ${userName} ${roleLabel}`}>
         <span className={styles.avatar} aria-hidden="true">
           <UserRound size={17} />
         </span>

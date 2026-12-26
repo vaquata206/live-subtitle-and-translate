@@ -29,6 +29,7 @@ const updatedAt = () =>
 // ---------- Users & auth (Auth.js compatible) ----------
 
 export const userRole = pgEnum('user_role', ['user', 'admin']);
+export const accountStatus = pgEnum('account_status', ['active', 'locked', 'deleted']);
 
 export const roles = pgTable('roles', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -70,6 +71,7 @@ export const users = pgTable(
     passwordHash: text('password_hash'),
     role: userRole('role').notNull().default('user'),
     roleId: uuid('role_id').references(() => roles.id, { onDelete: 'restrict' }),
+    accountStatus: accountStatus('account_status').notNull().default('active'),
     locale: text('locale').notNull().default('vi'),
     timezone: text('timezone').notNull().default('UTC'),
     createdAt: createdAt(),

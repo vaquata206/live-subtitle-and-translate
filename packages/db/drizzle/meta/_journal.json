@@ -85,6 +85,20 @@
       "when": 1798044438958,
       "tag": "0011_flawless_fixer",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798288572407,
+      "tag": "0012_certain_logan",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798288593882,
+      "tag": "0013_account_management_permission_seed",
+      "breakpoints": true
     }
   ]
 }
