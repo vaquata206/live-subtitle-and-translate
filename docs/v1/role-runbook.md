@@ -64,3 +64,13 @@ Sao lưu PostgreSQL trước khi áp dụng migration như hướng dẫn ở tr
 Migration cập nhật permission catalog lên phiên bản 2 và seed `user.manage` cho riêng role hệ thống `admin`; không cấp mặc định quyền này cho role `user` hoặc role tùy chỉnh. `users.read` vẫn là quyền đọc chi tiết riêng. Việc thêm schema/catalog không tự thay đổi đăng nhập, API hay thu hồi phiên. Mọi thay đổi auth hoặc ngữ nghĩa permission ngoài hợp đồng đã duyệt ở issue #3/#4 cần được chủ sở hữu phê duyệt trước khi triển khai.
 
 Rollback ứng dụng phải giữ enum/cột `account_status`, dữ liệu trạng thái, catalog và grants; không chạy down migration hoặc chuyển `locked`/`deleted` về `active`. Trước khi phát hành code dùng trạng thái để chặn đăng nhập, chỉ được rollback sang phiên bản tương thích vẫn thực thi trạng thái đó; không rollback sang phiên bản bỏ qua trạng thái nếu có tài khoản bị khóa/xóa mềm.
+
+## Kiểm tra trạng thái trên đường xác thực (issue #6)
+
+Triển khai đầy đủ các web/extension auth handlers và realtime instances có kiểm tra `account_status` trước khi cho phép thao tác quản trị khóa/xóa. Cả hai Google callback phải resolve identity liên kết trước khi cấp credential; giữ nguyên identity của soft-deleted user để callback không tạo tài khoản thay thế. Trả lỗi đăng nhập chung cho tài khoản không khả dụng và không ghi token, email hoặc thông tin đăng nhập vào log.
+
+Web session và extension session được tạo trong transaction khóa hàng user trước, kiểm tra trạng thái `active`, rồi mới ghi session. Mọi lần dùng cookie hoặc extension bearer session đều cần trạng thái `active` ngoài các kiểm tra expiry/revocation/consumption hiện có. Khi lock/delete, mutation phải giữ cùng thứ tự khóa user rồi session rows để session được tạo trước mutation sẽ bị revoke; session được tạo sau mutation phải bị từ chối. Unlock chỉ cho phép đăng nhập mới, không khôi phục session đã revoke.
+
+Realtime admission kiểm tra session đang active cho mọi protocol. Publisher protocol 1–2 tiếp tục recheck khi socket đang mở và đóng khi session/account bị revoke; protocol 3 trở lên chỉ kiểm tra authorization tại handshake, vì vậy account revocation không đóng socket đã thiết lập theo mode này nhưng phải chặn reconnect mới. Không đổi protocol version hoặc hành vi capture/subtitle offline/local của extension.
+
+Khi rollout, deploy enforcement cho web và realtime trước khi bật quản lý trạng thái account; xác minh đường login, session cũ và publisher protocol 1–2/3+ trong môi trường cô lập. Nếu rollback, chỉ dùng phiên bản còn enforce trạng thái; nếu chưa có bản tương thích thì tắt cấp session/auth thay vì chạy code bỏ qua `locked`/`deleted`. Giữ nguyên state và dấu revoke trong database.

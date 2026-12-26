@@ -37,6 +37,7 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
         eq(webSessions.tokenHash, hashSession(token)),
         gt(webSessions.expiresAt, new Date()),
         isNull(webSessions.revokedAt),
+        eq(users.accountStatus, 'active'),
       ),
     )
     .limit(1);
@@ -47,14 +48,22 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
 export async function createWebSession(userId: string) {
   const token = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000);
-  await getDb()
-    .insert(webSessions)
-    .values({
+  await getDb().transaction(async (tx) => {
+    const [user] = await tx
+      .select({ accountStatus: users.accountStatus })
+      .from(users)
+      .where(eq(users.id, userId))
+      .for('update')
+      .limit(1);
+    if (!user || user.accountStatus !== 'active') throw new AccountUnavailableError();
+
+    await tx.insert(webSessions).values({
       userId,
       tokenHash: hashSession(token),
       expiresAt,
       lastUsedAt: new Date(),
     });
+  });
   return { token, expiresAt };
 }
 
@@ -72,6 +81,13 @@ export class AccountLinkRequiredError extends Error {
   }
 }
 
+export class AccountUnavailableError extends Error {
+  constructor() {
+    super('Account is unavailable.');
+    this.name = 'AccountUnavailableError';
+  }
+}
+
 export async function findOrCreateGoogleUser(profile: {
   sub: string;
   email: string;
@@ -79,6 +95,16 @@ export async function findOrCreateGoogleUser(profile: {
   picture: string | null;
 }) {
   return getDb().transaction(async (tx) => {
+    const lockActiveUser = async (userId: string) => {
+      const [user] = await tx
+        .select({ accountStatus: users.accountStatus })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for('update')
+        .limit(1);
+      if (!user || user.accountStatus !== 'active') throw new AccountUnavailableError();
+    };
+
     const [defaultRole] = await tx.select({ id: roles.id }).from(roles).where(eq(roles.key, 'user')).limit(1);
     if (!defaultRole) throw new Error('Default user role is not seeded.');
 
@@ -87,14 +113,19 @@ export async function findOrCreateGoogleUser(profile: {
       .from(accounts)
       .where(and(eq(accounts.provider, 'google'), eq(accounts.providerAccountId, profile.sub)))
       .limit(1);
-    if (linkedAccount) return linkedAccount.userId;
+    if (linkedAccount) {
+      await lockActiveUser(linkedAccount.userId);
+      return linkedAccount.userId;
+    }
 
     const [matchingUser] = await tx
-      .select({ id: users.id, passwordHash: users.passwordHash })
+      .select({ id: users.id, passwordHash: users.passwordHash, accountStatus: users.accountStatus })
       .from(users)
       .where(eq(users.email, profile.email))
+      .for('update')
       .limit(1);
 
+    if (matchingUser && matchingUser.accountStatus !== 'active') throw new AccountUnavailableError();
     if (matchingUser?.passwordHash) throw new AccountLinkRequiredError();
 
     let userId = matchingUser?.id;
@@ -116,10 +147,12 @@ export async function findOrCreateGoogleUser(profile: {
         await tx.insert(subscriptions).values({ userId, planId: free.id, status: 'active', source: 'default' });
       } else {
         const [concurrentUser] = await tx
-          .select({ id: users.id })
+          .select({ id: users.id, accountStatus: users.accountStatus })
           .from(users)
           .where(eq(users.email, profile.email))
+          .for('update')
           .limit(1);
+        if (concurrentUser && concurrentUser.accountStatus !== 'active') throw new AccountUnavailableError();
         userId = concurrentUser?.id;
       }
     }
@@ -155,6 +188,7 @@ export async function findOrCreateGoogleUser(profile: {
       .limit(1);
 
     if (!concurrentAccount) throw new Error('Could not resolve Google account.');
+    await lockActiveUser(concurrentAccount.userId);
     return concurrentAccount.userId;
   });
 }

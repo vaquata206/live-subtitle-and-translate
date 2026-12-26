@@ -131,6 +131,7 @@ async function validatePrincipal(db: Reader, principal: Principal) {
         isNull(deviceRefreshTokens.consumedAt),
         isNull(deviceRefreshTokens.revokedAt),
         isNull(deviceTokens.revokedAt),
+        eq(users.accountStatus, 'active'),
       ),
     )
     .limit(1);
@@ -245,6 +246,7 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
             isNull(deviceRefreshTokens.consumedAt),
             isNull(deviceRefreshTokens.revokedAt),
             isNull(deviceTokens.revokedAt),
+            eq(users.accountStatus, 'active'),
           ),
         )
         .limit(1);
