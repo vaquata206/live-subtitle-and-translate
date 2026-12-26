@@ -56,3 +56,11 @@ Giữ `users.role` và `users.role_id` đồng bộ khi operator gán role trong
 ## Quay lại
 
 Nếu cần rollback phiên bản ứng dụng, quay về app cũ đọc `users.role`. Giữ bảng/cột mới và dữ liệu mapping để hỗ trợ rollout tiếp theo. Không chạy down migration xóa `users.role_id`, bảng role/permission hoặc enum cũ. Xóa cột/enum legacy chỉ có thể được xem xét trong task contract riêng đã được duyệt.
+
+## Trạng thái tài khoản và quyền quản lý (issue #4)
+
+Sao lưu PostgreSQL trước khi áp dụng migration như hướng dẫn ở trên, sau đó chạy `corepack pnpm --filter @lst/db db:migrate`. Migration bổ sung enum `account_status` và cột `users.account_status`; mọi tài khoản hiện có được khởi tạo là `active`, và tài khoản mới nhận mặc định `active`. Các giá trị `locked` và `deleted` (xóa mềm) được lưu giữ độc lập, không xóa user hoặc dữ liệu liên quan.
+
+Migration cập nhật permission catalog lên phiên bản 2 và seed `user.manage` cho riêng role hệ thống `admin`; không cấp mặc định quyền này cho role `user` hoặc role tùy chỉnh. `users.read` vẫn là quyền đọc chi tiết riêng. Việc thêm schema/catalog không tự thay đổi đăng nhập, API hay thu hồi phiên. Mọi thay đổi auth hoặc ngữ nghĩa permission ngoài hợp đồng đã duyệt ở issue #3/#4 cần được chủ sở hữu phê duyệt trước khi triển khai.
+
+Rollback ứng dụng phải giữ enum/cột `account_status`, dữ liệu trạng thái, catalog và grants; không chạy down migration hoặc chuyển `locked`/`deleted` về `active`. Trước khi phát hành code dùng trạng thái để chặn đăng nhập, chỉ được rollback sang phiên bản tương thích vẫn thực thi trạng thái đó; không rollback sang phiên bản bỏ qua trạng thái nếu có tài khoản bị khóa/xóa mềm.

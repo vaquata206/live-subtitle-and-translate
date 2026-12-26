@@ -1,4 +1,4 @@
-export const PERMISSION_CATALOG_VERSION = 1 as const;
+export const PERMISSION_CATALOG_VERSION = 2 as const;
 
 export const permissionCatalog = {
   'dashboard.usage.read.own': 'Read usage metrics for the acting user.',
@@ -13,6 +13,7 @@ export const permissionCatalog = {
   'users.create': 'Create or invite users through supported flows.',
   'users.assign_role': 'Assign roles to users within delegated permission limits.',
   'roles.manage': 'Manage custom roles and their delegated permissions.',
+  'user.manage': 'Change display names and lock, unlock, or soft-delete accounts.',
 } as const;
 
 export type PermissionKey = keyof typeof permissionCatalog;
@@ -34,5 +35,6 @@ export const defaultRolePermissions = {
     'users.create',
     'users.assign_role',
     'roles.manage',
+    'user.manage',
   ],
 } as const satisfies Record<SystemRoleKey, readonly PermissionKey[]>;
