@@ -10,14 +10,30 @@ const actor = { id: '00000000-0000-4000-8000-000000000010', role: 'admin' };
 const targetId = '00000000-0000-4000-8000-000000000011';
 const customRoleId = '00000000-0000-4000-8000-000000000012';
 
+/**
+ * Purpose: construct a transaction mock for role-assignment invariant tests.
+ * Inputs: expected active-admin count returned by the transaction's count query.
+ * Output: database/transaction spies and mutation spy handles for assertions.
+ * Errors: none; unconfigured reads resolve to empty mock results.
+ * Side effects: allocates in-memory mocks only.
+ * Constraints: query-result order mirrors the role route's lock, role, delegation, and admin-count reads.
+ */
 function makeDatabase(adminCount: number) {
   const updateSet = vi.fn(() => ({ where: vi.fn(async () => []) }));
   const insertValues = vi.fn(async () => []);
   const execute = vi.fn(async () => []);
   const results = [
-    [{ id: targetId, role: 'admin', roleId: '00000000-0000-4000-8000-000000000013' }],
+    [
+      {
+        id: targetId,
+        role: 'admin',
+        roleId: '00000000-0000-4000-8000-000000000013',
+        accountStatus: 'active',
+      },
+    ],
     [{ id: customRoleId, key: 'custom_support' }],
     [{ key: 'users.read' }],
+    [{ key: 'admin' }],
     [{ adminCount }],
   ];
   const tx = {

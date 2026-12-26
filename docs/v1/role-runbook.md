@@ -74,3 +74,11 @@ Web session và extension session được tạo trong transaction khóa hàng u
 Realtime admission kiểm tra session đang active cho mọi protocol. Publisher protocol 1–2 tiếp tục recheck khi socket đang mở và đóng khi session/account bị revoke; protocol 3 trở lên chỉ kiểm tra authorization tại handshake, vì vậy account revocation không đóng socket đã thiết lập theo mode này nhưng phải chặn reconnect mới. Không đổi protocol version hoặc hành vi capture/subtitle offline/local của extension.
 
 Khi rollout, deploy enforcement cho web và realtime trước khi bật quản lý trạng thái account; xác minh đường login, session cũ và publisher protocol 1–2/3+ trong môi trường cô lập. Nếu rollback, chỉ dùng phiên bản còn enforce trạng thái; nếu chưa có bản tương thích thì tắt cấp session/auth thay vì chạy code bỏ qua `locked`/`deleted`. Giữ nguyên state và dấu revoke trong database.
+
+## Mutation trạng thái tài khoản (issue #8)
+
+`PATCH /api/admin/users/{id}` chỉ dành cho actor có `user.manage`; request dùng action `lock`, `unlock` hoặc `soft_delete`. Lock/delete cập nhật account state, revoke mọi `web_sessions`, `device_tokens` và `device_refresh_tokens`, rồi ghi audit chỉ gồm actor ID, target ID, action và trạng thái trước/sau trong cùng transaction. Không ghi email, session token hoặc nội dung cuộc họp vào audit. No-op lock/unlock không tạo audit mới; unlock không mở lại session.
+
+Trước rollout, kiểm tra lock ordering dùng chung với gán role: system-admin rows theo ID tăng dần, target user, sau đó session rows theo thứ tự bảng đã nêu trong API spec. Guard đếm system admin đang `active` theo effective role source hiện hành (`users.role`, hoặc `roles.key` khi `AUTH_ROLE_ID_READ_ENABLED=true`). Xác minh cả hai chế độ role-read và race giữa lock/delete với role demotion trên PostgreSQL thật; mutation từ chối nếu còn một admin active cuối cùng hoặc role mapping không thể xác định an toàn.
+
+Rollback phải giữ nguyên `locked`/`deleted`, audit và dấu revoke; không chạy code cũ bỏ qua account state, không mở khóa tự động và không khôi phục session. Nếu chưa có phiên bản tương thích, tắt các endpoint/luồng cấp session thay vì làm yếu enforcement.
