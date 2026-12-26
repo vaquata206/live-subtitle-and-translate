@@ -1,18 +1,13 @@
 import { asc, eq, schema } from '@lst/db';
 import { MeetingIdParamsSchema, MinutesUpdateEvent } from '@lst/protocol';
 import { NextResponse } from 'next/server';
-import { getServerDb, type CurrentUser } from '@/lib/auth/server';
+import { getServerDb } from '@/lib/auth/server';
 import { withWebAuth } from '@/lib/auth/api-middleware';
 import { getUserPermissions, hasPermission } from '@/lib/auth/authorization';
 import { resolveEffectiveUserEntitlements } from '@/lib/auth/entitlements';
 import { canReadRetainedContent } from '@/lib/meetings/retention';
 
-type RouteContext = { params: Promise<{ id: string }> };
-
-export const GET = withWebAuth(async (_request: Request, actor: CurrentUser, context: RouteContext) => {
-  const params = MeetingIdParamsSchema.safeParse(await context.params);
-  if (!params.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
-
+export const GET = withWebAuth({ params: MeetingIdParamsSchema }, async (_request, actor, { params }) => {
   const db = getServerDb();
   const permissions = await getUserPermissions(db, actor.id);
   if (!hasPermission(permissions, 'meetings.content.read.own')) {
@@ -21,7 +16,7 @@ export const GET = withWebAuth(async (_request: Request, actor: CurrentUser, con
         actorId: actor.id,
         action: 'meeting.content.read_denied',
         targetType: 'meeting',
-        targetId: params.data.id,
+        targetId: params.id,
         data: { reasonCode: 'missing_permission' },
       });
     } catch {
@@ -37,7 +32,7 @@ export const GET = withWebAuth(async (_request: Request, actor: CurrentUser, con
       endedAt: schema.meetings.endedAt,
     })
     .from(schema.meetings)
-    .where(eq(schema.meetings.id, params.data.id))
+    .where(eq(schema.meetings.id, params.id))
     .limit(1);
   if (!meeting) return NextResponse.json({ error: 'not_found' }, { status: 404 });
 

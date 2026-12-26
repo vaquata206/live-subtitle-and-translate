@@ -169,3 +169,25 @@ Thẻ gói ở cuối sidebar hiển thị tên gói đăng ký active/trialing 
 - State chia sẻ cần một nguồn quản lý rõ ràng. Với viewer, `_hooks/use-viewer-stream.ts` quản lý snapshot và SSE; `_hooks/use-viewer-timeline.ts` giữ bộ lọc và trạng thái theo dõi bên ngoài panel có thể remount. Quy trình vào viewer và phiên đang xem là hai trạng thái khác nhau.
 - Unit test đặt trong `apps/web/tests/**/*.test.ts`; Playwright E2E đặt trong `apps/web/e2e/*.spec.ts`, chỉ dùng dữ liệu giả. Test các hành vi và ranh giới bị thay đổi, bao gồm đường từ chối quyền khi có liên quan.
 - Cấu hình TypeScript cho E2E nằm trong `apps/web/e2e/tsconfig.json`; chạy `corepack pnpm --filter @lst/web test:e2e:typecheck` để kiểm tra cả cấu hình Playwright.
+
+### Wrapper xác thực, quyền và dữ liệu API
+
+`withWebAuth` hỗ trợ cấu hình theo từng route để xác thực, kiểm tra permission cố định và parse `params`, `query`, `body` trước khi handler chạy. Ví dụ:
+
+```ts
+withWebAuth(
+  {
+    permission: 'roles.manage',
+    params: RoleIdParamsSchema,
+    body: UpdateRoleSchema,
+    order: ['permission', 'params', 'body'],
+  },
+  async (_request, _actor, { admin, params, body }) => {
+    // Permission và input đã được kiểm tra; giữ nghiệp vụ và transaction tại handler.
+  },
+);
+```
+
+Xác thực luôn chạy trước; sau đó wrapper chạy các check được cấu hình theo `order`, rồi chạy các check còn lại theo thứ tự mặc định `permission`, `params`, `query`, `body`. Chỉ check có khai báo mới được thực hiện. Permission cố định dùng helper admin hiện có và handler nhận `admin` gồm actor, database và permission set. Schema dùng `safeParse`; params lấy từ Next.js route context, query chuyển từ URL search params thành object, body đọc JSON. Thiếu quyền trả response từ helper (403), body JSON sai hoặc schema không hợp lệ trả `{ error: 'invalid_input' }` với status 400; handler không được gọi.
+
+Giữ nguyên thứ tự kiểm tra cũ khi cấu hình `order`, vì thứ tự đó có thể quyết định lỗi API quan sát được. Các quyền phụ thuộc query/scope, ownership/tài nguyên, entitlement, audit từ chối, transaction và quy tắc nghiệp vụ tiếp tục ở handler; không khai báo một permission chung thay cho các quyết định đó. Overload auth-only cũ vẫn phù hợp route không có permission/input bổ sung.
