@@ -161,6 +161,15 @@ describe('extension Google OAuth', () => {
     expect(mocks.createExtensionSession).not.toHaveBeenCalled();
   });
 
+  it('does not issue an extension token when the resolved account is unavailable', async () => {
+    mocks.findOrCreateGoogleUser.mockRejectedValueOnce(new Error('Account is unavailable.'));
+    const response = await completeGoogleExtensionLogin(callbackRequest(`code=google-code&state=${oauthState}`));
+    const result = new URLSearchParams(new URL(response.headers.get('location')!).hash.slice(1));
+
+    expect(result.get('error')).toBe('failed');
+    expect(mocks.createExtensionSession).not.toHaveBeenCalled();
+  });
+
   it('signs in even when no realtime service is configured', async () => {
     vi.stubEnv('NEXT_PUBLIC_REALTIME_URL', '');
     const response = await completeGoogleExtensionLogin(callbackRequest(`code=google-code&state=${oauthState}`));
