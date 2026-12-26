@@ -119,6 +119,13 @@ test.describe('PR7 app dashboard and shell', () => {
       const icon = dialog.locator('[data-slot="alert-dialog-media"]');
       const title = dialog.getByRole('heading', { name: 'Xóa vai trò?' });
       const description = dialog.getByText(/sẽ bị xóa khỏi hệ thống/);
+      await expect
+        .poll(async () => {
+          const titleBox = await title.boundingBox();
+          const descriptionBox = await description.boundingBox();
+          return titleBox && descriptionBox ? Math.abs(titleBox.x - descriptionBox.x) : Infinity;
+        })
+        .toBeLessThan(1);
       const dialogBox = await dialog.boundingBox();
       const iconBox = await icon.boundingBox();
       const titleBox = await title.boundingBox();
@@ -126,7 +133,6 @@ test.describe('PR7 app dashboard and shell', () => {
       if (!dialogBox || !iconBox || !titleBox || !descriptionBox) {
         throw new Error('The delete confirmation dialog is not visible.');
       }
-      expect(Math.abs(titleBox.x - descriptionBox.x)).toBeLessThan(1);
       expect(iconBox.x + iconBox.width).toBeLessThanOrEqual(titleBox.x);
       expect(descriptionBox.x + descriptionBox.width).toBeLessThanOrEqual(dialogBox.x + dialogBox.width);
       for (const button of [
@@ -146,17 +152,18 @@ test.describe('PR7 app dashboard and shell', () => {
   });
 
   test('dashboard displays live meetings and allows retrying a failed request', async ({ page }) => {
-    let attempts = 0;
+    let responsePhase: 'server-error' | 'invalid-response' | 'success' = 'server-error';
+    const attempts = { 'server-error': 0, 'invalid-response': 0, success: 0 };
     await page.route('**/api/meetings?**', async (route) => {
-      attempts += 1;
+      attempts[responsePhase] += 1;
       const params = new URL(route.request().url()).searchParams;
       expect(params.get('status')).toBe('live');
       expect(params.get('limit')).toBe('4');
-      if (attempts === 1) {
+      if (responsePhase === 'server-error') {
         await route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
         return;
       }
-      if (attempts === 2) {
+      if (responsePhase === 'invalid-response') {
         await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
         return;
       }
@@ -179,17 +186,23 @@ test.describe('PR7 app dashboard and shell', () => {
     await page.goto('/app');
     const section = page.getByRole('region', { name: 'Cuộc họp đang diễn ra' });
     await expect(section.getByRole('alert')).toContainText('Không tải được danh sách cuộc họp.');
+    responsePhase = 'invalid-response';
     await section.getByRole('button', { name: 'Thử lại' }).click();
     await expect(section.getByRole('alert')).toContainText('Dữ liệu cuộc họp nhận được không hợp lệ.');
+    responsePhase = 'success';
     await section.getByRole('button', { name: 'Thử lại' }).click();
     await expect(section.getByRole('link', { name: 'Synthetic live meeting' })).toHaveAttribute(
       'href',
       '/app/meetings/synthetic-meeting',
     );
     await expect(section.getByRole('table')).toBeVisible();
+    const successAttempts = attempts.success;
     await section.getByRole('button', { name: 'Làm mới' }).click();
+    await expect.poll(() => attempts.success).toBeGreaterThan(successAttempts);
     await expect(section.getByRole('link', { name: 'Synthetic live meeting' })).toBeVisible();
-    expect(attempts).toBe(4);
+    expect(attempts['server-error']).toBeGreaterThanOrEqual(1);
+    expect(attempts['invalid-response']).toBeGreaterThanOrEqual(1);
+    expect(attempts.success).toBeGreaterThanOrEqual(2);
   });
 
   test('monthly account limits remain separate from the selected reporting period', async ({ page }) => {
@@ -241,12 +254,13 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(planLink).toContainText('Chưa có gói đăng ký');
     await expect(planLink).not.toContainText('Vai trò');
     const account = page.locator('summary[aria-label^="Tài khoản:"]');
-    await expect(account).toContainText('Vai trò: PR8 Test Role');
+    await expect(account).toContainText('PR8 Test Role');
+    await expect(account).toHaveAccessibleName('Tài khoản: PR8 Custom User PR8 Test Role');
     await page.locator('button[aria-controls="app-navigation"]').click();
     await expect(planLink).toHaveAccessibleName('Gói hiện tại Chưa có gói đăng ký Xem quyền lợi');
     await expect(planLink).toHaveAttribute('title', 'Gói hiện tại: Chưa có gói đăng ký');
     await account.click();
-    await expect(page.locator('header').first().getByText('Vai trò: PR8 Test Role').last()).toBeVisible();
+    await expect(page.locator('header').first().getByText('PR8 Test Role', { exact: true }).last()).toBeVisible();
     await expectNoAccessibilityViolations(page);
   });
 

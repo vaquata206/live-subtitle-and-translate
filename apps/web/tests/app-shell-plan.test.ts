@@ -59,7 +59,7 @@ describe('shared account summary', () => {
     expect(html).toContain('Vai trò: Synthetic role');
     expect(html).toContain('aria-label="Gói hiện tại Synthetic plan Xem quyền lợi"');
     expect(html).toContain('title="Gói hiện tại: Synthetic plan"');
-    expect(html).toContain('aria-label="Tài khoản: Synthetic user Vai trò: Synthetic role"');
+    expect(html).toContain('aria-label="Tài khoản: Synthetic user Synthetic role"');
     expect(mocks.getActiveSubscriptionPlan).toHaveBeenCalledWith(mocks.db, 'synthetic-user');
     expect(mocks.getUserRole).toHaveBeenCalledWith(mocks.db, 'synthetic-user');
     expect(mocks.getUserPermissions).toHaveBeenCalledWith(mocks.db, 'synthetic-user');
