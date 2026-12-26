@@ -19,3 +19,4 @@ dist-zip/
 # Agent local overrides
 AGENTS.override.md
 .neon
+.playwright-mcp/

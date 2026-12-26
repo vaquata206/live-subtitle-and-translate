@@ -59,6 +59,14 @@ Issue #3 chốt hợp đồng; issue #4 bổ sung `user.manage` vào catalog phi
 - `user.manage` không bao gồm `users.read`, `users.assign_role`, đổi email, đổi role hoặc thay đổi subscription/gói cước. Mỗi API kiểm tra permission phù hợp ở server; ẩn nút trên client không phải kiểm soát truy cập.
 - Xóa mềm giữ nguyên user và dữ liệu liên quan, chặn đăng nhập và không có luồng khôi phục trong V1. Các thao tác quản lý trên tài khoản đã xóa mềm bị từ chối.
 
+### Hợp đồng API dùng chung
+
+Các schema strict cho tham số, request, response và lỗi được định nghĩa trong [`@lst/protocol`](../../packages/protocol/src/auth.ts). Chi tiết tài khoản dùng `AdminUserDetailResponseSchema`: `user` gồm `id`, `name` (có thể `null`), `email`, `role` (`id`, `key`, `name`), `plan` (`code`, `name`) hoặc `null` nếu không có gói active, `status` (`active`, `locked`, `deleted`) và `createdAt` dạng ISO datetime. Không thay `plan: null` bằng gói mặc định hoặc dữ liệu suy diễn.
+
+Tham số target dùng `AdminUserIdParamsSchema`; thao tác trạng thái dùng `AdminUserAccountStateRequestSchema` với `lock`, `unlock` hoặc `soft_delete`. Thành công trả `AdminUserAccountStateResponseSchema`: `ok: true` và `changed` cho biết có đổi trạng thái hay là no-op. Khóa tài khoản đã khóa và mở khóa tài khoản đang active là no-op (`changed: false`); target đã deleted bị từ chối (`account_deleted`), kể cả khi lặp soft-delete. Các object từ chối field không thuộc contract.
+
+`AdminUserAccountErrorSchema` giới hạn mã lỗi ổn định. Mapping HTTP đã chốt: `400 invalid_input`; `401 unauthorized`; `403 permission_denied` hoặc `self_action_denied`; `404 not_found`; `409 last_admin_required` hoặc `account_deleted`. `account_unavailable` dùng chung khi đăng nhập/xác thực phiên của tài khoản locked hoặc deleted; không phân biệt hai trạng thái trong response đăng nhập.
+
 ## Quy tắc gán và sửa role
 
 - Khi tạo user qua đăng ký Google, gán role hệ thống `user` ở server. User đầu tiên được nâng thành admin bằng thao tác thủ công trực tiếp trong DB; V1 không có bootstrap UI.

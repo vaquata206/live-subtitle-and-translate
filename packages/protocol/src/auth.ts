@@ -128,6 +128,7 @@ const PermissionKeySchema = z.enum([
   'users.create',
   'users.assign_role',
   'roles.manage',
+  'user.manage',
 ]);
 
 export const CreateRoleSchema = z.object({
@@ -166,6 +167,69 @@ export const PublicViewerGrantQuerySchema = z.object({
 });
 
 export const AssignRoleSchema = z.object({ roleId: z.uuid() });
+export const AdminUserIdParamsSchema = z.object({ id: z.uuid() }).strict();
+
+export const AdminUserDetailResponseSchema = z
+  .object({
+    user: z
+      .object({
+        id: z.uuid(),
+        name: z.string().nullable(),
+        email: z.email(),
+        role: z
+          .object({
+            id: z.uuid(),
+            key: z.string().min(1),
+            name: z.string().min(1),
+          })
+          .strict(),
+        plan: z
+          .object({
+            code: z.string().min(1),
+            name: z.string().min(1),
+          })
+          .strict()
+          .nullable(),
+        status: z.enum(['active', 'locked', 'deleted']),
+        createdAt: z.iso.datetime(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const AdminUserAccountStateRequestSchema = z
+  .object({
+    action: z.enum(['lock', 'unlock', 'soft_delete']),
+  })
+  .strict();
+
+export const AdminUserAccountStateResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    changed: z.boolean(),
+  })
+  .strict();
+
+export const AdminUserAccountErrorSchema = z
+  .object({
+    error: z.enum([
+      'invalid_input',
+      'unauthorized',
+      'permission_denied',
+      'self_action_denied',
+      'not_found',
+      'last_admin_required',
+      'account_deleted',
+      'account_unavailable',
+    ]),
+  })
+  .strict();
+
+export type AdminUserIdParams = z.infer<typeof AdminUserIdParamsSchema>;
+export type AdminUserDetailResponse = z.infer<typeof AdminUserDetailResponseSchema>;
+export type AdminUserAccountStateRequest = z.infer<typeof AdminUserAccountStateRequestSchema>;
+export type AdminUserAccountStateResponse = z.infer<typeof AdminUserAccountStateResponseSchema>;
+export type AdminUserAccountError = z.infer<typeof AdminUserAccountErrorSchema>;
 
 export const ADMIN_USERS_PAGE_SIZE = 25;
 export const ADMIN_USERS_MAX_PAGE_SIZE = 100;
