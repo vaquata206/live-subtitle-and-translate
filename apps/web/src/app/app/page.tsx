@@ -46,6 +46,11 @@ export default async function AppDashboardPage() {
           hasPermission(permissions, 'dashboard.usage.read.own') ||
           hasPermission(permissions, 'dashboard.usage.read.all')
         }
+        canViewMeetings={
+          (hasPermission(permissions, 'meetings.list.own') || hasPermission(permissions, 'meetings.list.all')) &&
+          (hasPermission(permissions, 'meetings.metadata.read.own') ||
+            hasPermission(permissions, 'meetings.metadata.read.all'))
+        }
         initialMonth={initialRange.startDate.slice(0, 7)}
         initialStartDate={initialRange.startDate}
         initialEndDate={initialRange.endDate}
@@ -56,10 +61,8 @@ export default async function AppDashboardPage() {
         canUseManagedLlm={entitlements.values['ai.managed_llm']}
         canPublishLive={entitlements.values['publish.live']}
         canSharePinLink={entitlements.values['share.pin_link']}
+        extension={<ExtensionConnection />}
       />
-      <div className={styles.extensionSection}>
-        <ExtensionConnection />
-      </div>
     </main>
   );
 }

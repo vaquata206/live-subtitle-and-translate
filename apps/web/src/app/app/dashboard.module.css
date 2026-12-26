@@ -1,21 +1,22 @@
 .dashboard {
   display: grid;
-  width: min(100%, 76rem);
-  gap: clamp(2rem, 5vw, 3.75rem);
+  grid-template-columns: minmax(0, 1fr) minmax(17rem, 21rem);
+  align-items: start;
+  width: 100%;
+  gap: 1.25rem;
   margin: 0 auto;
 }
 
 .header {
+  grid-column: 1 / -1;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 1.5rem;
-  padding: 0.6rem 0 1.5rem;
-  border-bottom: 1px solid var(--border);
+  gap: 1rem;
 }
 
 .intro {
-  margin-bottom: 0.55rem;
+  margin-bottom: 0.3rem;
   color: var(--primary);
   font-size: 0.9rem;
   font-weight: 600;
@@ -23,42 +24,50 @@
 
 .header h1 {
   margin: 0;
-  font-size: clamp(2rem, 4vw, 3rem);
-  letter-spacing: -0.045em;
+  font-size: clamp(1.65rem, 2.2vw, 2.1rem);
+  letter-spacing: -0.035em;
   line-height: 1.15;
 }
 
 .subtitle {
   max-width: 39rem;
-  margin-top: 0.8rem;
+  margin-top: 0.35rem;
   color: var(--muted-foreground);
-  line-height: 1.65;
-}
-
-.scope {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.55rem 0.8rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--muted-foreground);
-  font-size: 0.85rem;
-}
-
-.scopeDot {
-  width: 0.55rem;
-  height: 0.55rem;
-  border-radius: 50%;
-  background: var(--brand-teal);
+  font-size: 0.875rem;
+  line-height: 1.5;
 }
 
 .periodSection,
 .metricsSection,
-.featuresSection {
+.featuresSection,
+.meetingsSection {
   display: grid;
+  min-width: 0;
+  gap: 0.75rem;
+}
+
+.workspaceColumn,
+.sideColumn {
+  display: grid;
+  min-width: 0;
+  align-content: start;
   gap: 1rem;
+}
+
+.periodSection,
+.metricsSection {
+  grid-column: 1 / -1;
+}
+
+.periodSection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  background: var(--card);
 }
 
 .periodHeading,
@@ -69,9 +78,15 @@
   gap: 1rem;
 }
 
+.periodHeading {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
 .periodHeading h2,
 .metricsHeading h2 {
-  font-size: 1.2rem;
+  font-size: 1rem;
   font-weight: 700;
 }
 
@@ -87,13 +102,11 @@
 
 .periodControls {
   display: flex;
+  flex: 1 1 24rem;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 1rem;
-  padding: 0.85rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: 0.85rem;
-  background: var(--card);
 }
 
 .periodModes {
@@ -131,8 +144,9 @@
 }
 
 .dateField {
-  display: grid;
-  gap: 0.35rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   color: var(--muted-foreground);
   font-size: 0.77rem;
 }
@@ -156,58 +170,44 @@
 .metricGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 0.9rem;
-  background: var(--card);
+  gap: 1rem;
 }
 
 .metric {
   min-width: 0;
-  padding: clamp(1.15rem, 3vw, 1.7rem);
-  border-top: 3px solid var(--primary);
+  gap: 1rem;
+  padding: 1.1rem 1.15rem;
+  box-shadow: none;
 }
 
-.metric + .metric {
-  border-left: 1px solid var(--border);
-}
-
-.metricLlm {
-  border-top-color: var(--accent);
-}
-
-.metricMeetings {
-  border-top-color: var(--brand-teal);
-}
-
-.metric h3 {
+.metricTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
   color: var(--muted-foreground);
+}
+
+.metricTitle h3 {
   font-size: 0.9rem;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .metricValue {
-  margin-top: 1.1rem;
-  font-size: clamp(2rem, 4vw, 3.25rem);
+  font-size: clamp(1.65rem, 2.5vw, 2.1rem);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   letter-spacing: -0.05em;
   line-height: 1;
+  overflow-wrap: anywhere;
 }
 
-.metricDetail,
-.metricLimit {
-  margin-top: 0.7rem;
+.metricDetail {
+  margin-top: 0.4rem;
   color: var(--muted-foreground);
   font-size: 0.82rem;
   line-height: 1.5;
-}
-
-.metricLimit {
-  min-height: 1.25rem;
-  margin-top: 1.05rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--border);
 }
 
 .notice,
@@ -260,28 +260,72 @@
 
 .featureGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.featuresSection,
+.quotaSection {
+  gap: 0;
+  overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 0.9rem;
+  border-radius: 0.75rem;
   background: var(--card);
+}
+
+.sideHeading {
+  padding: 1rem 1.1rem;
+}
+
+.sideHeading h2 {
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.sideHeading p {
+  margin-top: 0.3rem;
+  color: var(--muted-foreground);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.quotaList {
+  padding: 0 1.1rem 0.5rem;
+}
+
+.quotaList div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--border);
+  font-size: 0.8rem;
+}
+
+.quotaList dt {
+  color: var(--muted-foreground);
+}
+
+.quotaList dd {
+  text-align: right;
+  font-weight: 600;
 }
 
 .feature {
   display: flex;
   min-width: 0;
   align-items: flex-start;
-  gap: 0.85rem;
-  padding: 1.25rem;
+  gap: 0.75rem;
+  padding: 0.75rem 1.1rem;
+  border-top: 1px solid var(--border);
 }
 
 .feature + .feature {
-  border-left: 1px solid var(--border);
+  border-top: 1px solid var(--border);
 }
 
 .featureIcon {
   display: grid;
-  width: 2.35rem;
-  height: 2.35rem;
+  width: 2rem;
+  height: 2rem;
   flex: 0 0 auto;
   place-items: center;
   border-radius: 0.65rem;
@@ -300,19 +344,19 @@
 }
 
 .featureCopy h3 {
-  font-size: 0.95rem;
+  font-size: 0.85rem;
   font-weight: 650;
 }
 
 .featureCopy p {
-  margin-top: 0.35rem;
+  margin-top: 0.2rem;
   color: var(--muted-foreground);
   font-size: 0.82rem;
   line-height: 1.5;
 }
 
 .featureCopy .featureState {
-  margin-top: 0.7rem;
+  margin-top: 0.3rem;
   font-weight: 600;
 }
 
@@ -330,10 +374,178 @@
 }
 
 .adminStatus {
-  flex: 0 0 auto;
+  display: block;
+  margin-top: 0.5rem;
   color: var(--brand-teal);
   font-size: 0.84rem;
   font-weight: 600;
+}
+
+.meetingsLink {
+  flex: 0 0 auto;
+  color: var(--primary);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-underline-offset: 0.2em;
+}
+
+.meetingsLink:focus-visible,
+.meetingTable a:focus-visible,
+.refreshButton:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.meetingsSection {
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+}
+
+.meetingsSection > .metricsHeading {
+  align-items: center;
+  padding: 1.15rem;
+}
+
+.meetingsSection > .notice,
+.meetingsSection > .errorState {
+  margin: 0 1.15rem 1.15rem;
+}
+
+.meetingsActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+.refreshButton {
+  display: inline-flex;
+  min-height: 2.5rem;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.refreshButton:hover {
+  background: var(--muted);
+}
+
+.meetingTableScroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.meetingTable {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.8rem;
+}
+
+.meetingTable thead {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.meetingTable th,
+.meetingTable td {
+  padding: 0.8rem 1.15rem;
+  border-top: 1px solid var(--border);
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.meetingTable th:first-child {
+  width: 32%;
+}
+
+.meetingTable th:nth-child(2) {
+  width: 18%;
+}
+
+.meetingTable th:nth-child(3) {
+  width: 26%;
+}
+
+.meetingTable thead th {
+  font-weight: 600;
+}
+
+.meetingTable tbody th {
+  font-weight: 600;
+}
+
+.meetingTable tbody td {
+  color: var(--muted-foreground);
+}
+
+.meetingTable a {
+  color: var(--foreground);
+  text-decoration: none;
+}
+
+.meetingTable a:hover {
+  text-decoration: underline;
+}
+
+.liveDot {
+  width: 0.45rem;
+  height: 0.45rem;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--brand-teal);
+}
+
+.liveLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--foreground);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.extensionSection [data-slot='card'] {
+  gap: 0.5rem;
+  padding: 1.1rem;
+  box-shadow: none;
+}
+
+.extensionSection h2 {
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.extensionSection p {
+  color: var(--muted-foreground);
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.extensionSection p + p {
+  margin-top: 0.6rem;
+}
+
+@media (max-width: 70rem) {
+  .dashboard {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sideColumn {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 48rem) {
@@ -341,21 +553,33 @@
     align-items: flex-start;
     flex-direction: column;
   }
-  .periodControls {
+  .periodSection {
     align-items: flex-start;
     flex-direction: column;
+  }
+  .periodControls {
+    flex: none;
+    justify-content: flex-start;
+    flex-wrap: wrap;
   }
 }
 
 @media (max-width: 40rem) {
-  .metricGrid,
-  .featureGrid {
-    grid-template-columns: 1fr;
+  .sideColumn {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .metric + .metric,
-  .feature + .feature {
-    border-left: 0;
-    border-top: 1px solid var(--border);
+  .metricGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metric:last-child {
+    grid-column: 1 / -1;
+  }
+  .meetingTable {
+    font-size: 0.72rem;
+  }
+  .meetingTable th,
+  .meetingTable td {
+    padding: 0.7rem 0.4rem;
   }
   .rangeFields {
     width: 100%;
@@ -364,7 +588,10 @@
   .dateField input {
     width: 100%;
   }
-  .periodHeading,
+  .dateField {
+    align-items: flex-start;
+    flex-direction: column;
+  }
   .metricsHeading {
     align-items: flex-start;
     flex-direction: column;
@@ -373,7 +600,7 @@
     flex-wrap: wrap;
   }
   .upgradeLink {
-    margin-left: 3.2rem;
+    margin-left: 2.75rem;
   }
 }
 

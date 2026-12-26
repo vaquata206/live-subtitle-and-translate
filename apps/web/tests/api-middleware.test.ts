@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   getServerDb: vi.fn(() => ({ marker: 'db' })),
   getExtensionSession: vi.fn(),
   getUserPermissions: vi.fn(),
+  getActiveSubscriptionPlan: vi.fn(),
 }));
 
 vi.mock('../src/lib/auth/server', () => ({
@@ -18,6 +19,9 @@ vi.mock('../src/lib/auth/extension-session', () => ({
 vi.mock('../src/lib/auth/authorization', () => ({
   getUserPermissions: mocks.getUserPermissions,
   hasPermission: (permissions: Set<string>, key: string) => permissions.has(key),
+}));
+vi.mock('../src/lib/subscriptions', () => ({
+  getActiveSubscriptionPlan: mocks.getActiveSubscriptionPlan,
 }));
 
 import { withExtensionAuth, withWebAuth } from '../src/lib/auth/api-middleware';
@@ -99,5 +103,23 @@ describe('API authentication middleware', () => {
     const input = request(`Bearer ${token}`);
     expect((await withExtensionAuth(handler)(input)).status).toBe(204);
     expect(handler).toHaveBeenCalledWith(input, { actor, db: { marker: 'db' }, token });
+  });
+
+  it.each([{ name: 'Synthetic plan' }, null])('returns the authenticated extension account plan', async (plan) => {
+    const actor = { userId: 'owner-id', name: 'Synthetic user', email: 'synthetic@example.test' };
+    mocks.getExtensionSession.mockResolvedValue(actor);
+    mocks.getActiveSubscriptionPlan.mockResolvedValue(plan);
+    const response = await getExtensionAccount(
+      new NextRequest('http://localhost/api/auth/extension/account', {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      name: actor.name,
+      email: actor.email,
+      plan: plan?.name ?? 'Chưa có gói',
+    });
+    expect(mocks.getActiveSubscriptionPlan).toHaveBeenCalledWith({ marker: 'db' }, actor.userId);
   });
 });

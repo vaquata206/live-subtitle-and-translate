@@ -1,16 +1,24 @@
 import { redirect } from 'next/navigation';
 import { getCurrentUser, getServerDb } from '@/lib/auth/server';
-import { getUserPermissions, hasPermission } from '@/lib/auth/authorization';
+import { getUserPermissions, getUserRole, hasPermission } from '@/lib/auth/authorization';
+import { getActiveSubscriptionPlan } from '@/lib/subscriptions';
 import { AppShell } from './app-shell';
 
 export default async function AuthenticatedAppLayout({ children }: { children: React.ReactNode }) {
   const user = await getCurrentUser();
   if (!user) redirect('/login?returnTo=%2Fapp');
 
-  const permissions = await getUserPermissions(getServerDb(), user.id);
+  const db = getServerDb();
+  const [permissions, role, plan] = await Promise.all([
+    getUserPermissions(db, user.id),
+    getUserRole(db, user.id),
+    getActiveSubscriptionPlan(db, user.id),
+  ]);
   return (
     <AppShell
       userName={user.name ?? user.email}
+      planName={plan?.name ?? null}
+      roleName={role?.name ?? null}
       canManageRoles={hasPermission(permissions, 'roles.manage')}
       canViewDashboard={
         hasPermission(permissions, 'dashboard.usage.read.own') || hasPermission(permissions, 'dashboard.usage.read.all')

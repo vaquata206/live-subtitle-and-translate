@@ -1,12 +1,4 @@
 .dashboard {
   display: grid;
-  gap: 3rem;
-  min-height: calc(100svh - 7.25rem);
-}
-
-.extensionSection {
-  width: min(100%, 76rem);
-  margin: 0 auto;
-  padding-top: 1.5rem;
-  border-top: 1px solid var(--border);
+  gap: 1.25rem;
 }

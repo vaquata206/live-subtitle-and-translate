@@ -50,6 +50,212 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(page.getByRole('link', { name: 'Nâng cấp' })).toHaveCount(0);
   });
 
+  test('dashboard displays live meetings and allows retrying a failed request', async ({ page }) => {
+    let attempts = 0;
+    await page.route('**/api/meetings?**', async (route) => {
+      attempts += 1;
+      const params = new URL(route.request().url()).searchParams;
+      expect(params.get('status')).toBe('live');
+      expect(params.get('limit')).toBe('4');
+      if (attempts === 1) {
+        await route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+        return;
+      }
+      if (attempts === 2) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          meetings: [
+            {
+              id: 'synthetic-meeting',
+              title: 'Synthetic live meeting',
+              platform: 'Meet',
+              startedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.goto('/app');
+    const section = page.getByRole('region', { name: 'Cuộc họp đang diễn ra' });
+    await expect(section.getByRole('alert')).toContainText('Không tải được danh sách cuộc họp.');
+    await section.getByRole('button', { name: 'Thử lại' }).click();
+    await expect(section.getByRole('alert')).toContainText('Dữ liệu cuộc họp nhận được không hợp lệ.');
+    await section.getByRole('button', { name: 'Thử lại' }).click();
+    await expect(section.getByRole('link', { name: 'Synthetic live meeting' })).toHaveAttribute(
+      'href',
+      '/app/meetings/synthetic-meeting',
+    );
+    await expect(section.getByRole('table')).toBeVisible();
+    await section.getByRole('button', { name: 'Làm mới' }).click();
+    await expect(section.getByRole('link', { name: 'Synthetic live meeting' })).toBeVisible();
+    expect(attempts).toBe(4);
+  });
+
+  test('monthly account limits remain separate from the selected reporting period', async ({ page }) => {
+    await page.goto('/app');
+    const limits = page.getByRole('region', { name: 'Hạn mức gói' });
+    await expect(limits).toContainText('Hạn mức tài khoản mỗi tháng, không phụ thuộc kỳ báo cáo.');
+    await expect(limits.getByText('Phụ đề', { exact: true })).toBeVisible();
+    await expect(limits.getByText('AI', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Khoảng ngày' }).click();
+    await expect(limits).toBeVisible();
+  });
+
+  test('shared shell can skip navigation to page content', async ({ page }) => {
+    await page.goto('/app');
+    const skip = page.getByRole('link', { name: 'Bỏ qua đến nội dung chính' });
+    await skip.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#workspace-content')).toBeFocused();
+  });
+
+  test('plan and permissions are available from the sidebar, including when it is collapsed', async ({ page }) => {
+    await page.goto('/app');
+    const planLink = page.getByRole('link', { name: /Gói hiện tại.*Xem quyền lợi/ });
+    await expect(planLink).toBeVisible();
+    await page.locator('button[aria-controls="app-navigation"]').click();
+    await expect(planLink).toBeVisible();
+    await planLink.click();
+
+    await expect(page).toHaveURL(/\/app\/plan$/);
+    await expect(page.getByRole('heading', { name: 'Gói và quyền' })).toBeVisible();
+    await expect(planLink).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Tính năng', exact: true })).toBeVisible();
+    const featuresTab = page.getByRole('tab', { name: 'Tính năng & hạn mức' });
+    await featuresTab.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByRole('tab', { name: 'Quyền truy cập' })).toBeFocused();
+    await expect(page.getByRole('heading', { name: 'Quyền truy cập' })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Quyền theo phạm vi truy cập' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mua thêm gói' })).toHaveCount(0);
+    await expect(page.getByText(/Chưa hỗ trợ thanh toán/)).toBeVisible();
+    await expectNoAccessibilityViolations(page);
+  });
+
+  test('sidebar highlights the plan while the account area shows the custom role', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR8_CUSTOM_TOKEN);
+    await page.goto('/app');
+    const planLink = page.getByRole('link', { name: /Gói hiện tại.*Xem quyền lợi/ });
+    await expect(planLink).toContainText('Gói hiện tại');
+    await expect(planLink).toContainText('Chưa có gói đăng ký');
+    await expect(planLink).not.toContainText('Vai trò');
+    const account = page.locator('summary[aria-label^="Tài khoản:"]');
+    await expect(account).toContainText('Vai trò: PR8 Test Role');
+    await page.locator('button[aria-controls="app-navigation"]').click();
+    await expect(planLink).toHaveAccessibleName('Gói hiện tại Chưa có gói đăng ký Xem quyền lợi');
+    await expect(planLink).toHaveAttribute('title', 'Gói hiện tại: Chưa có gói đăng ký');
+    await account.click();
+    await expect(page.locator('header').first().getByText('Vai trò: PR8 Test Role').last()).toBeVisible();
+    await expectNoAccessibilityViolations(page);
+  });
+
+  test('wide-screen header and content retain fixed gutters when the sidebar collapses', async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await page.goto('/app');
+    const content = page.locator('#workspace-content');
+    const column = content.locator('..');
+    const inner = page.locator('header').first().locator(':scope > div');
+
+    async function expectAligned() {
+      const columnBox = await column.boundingBox();
+      const contentBox = await content.boundingBox();
+      const innerBox = await inner.boundingBox();
+      if (!columnBox || !contentBox || !innerBox) throw new Error('The shared workspace is not visible.');
+      const sidebarBox = await page.locator('#app-navigation').boundingBox();
+      if (!sidebarBox) throw new Error('The sidebar is not visible.');
+      expect(Math.abs(columnBox.x - (sidebarBox.x + sidebarBox.width) - 8)).toBeLessThan(0.5);
+      expect(Math.abs(1920 - columnBox.x - columnBox.width - 8)).toBeLessThan(0.5);
+      for (const box of [contentBox, innerBox]) {
+        expect(Math.abs(box.x - columnBox.x - 1)).toBeLessThan(0.5);
+        expect(Math.abs(box.width - columnBox.width + 2)).toBeLessThan(0.5);
+      }
+      for (const element of [content, inner]) {
+        await expect(element).toHaveCSS('padding-left', '20px');
+        await expect(element).toHaveCSS('padding-right', '20px');
+      }
+    }
+
+    await expectAligned();
+    await page.locator('button[aria-controls="app-navigation"]').click();
+    await expectAligned();
+  });
+
+  test('only the inset content scrolls while the header remains visible', async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 650 });
+    await page.goto('/app/plan');
+    const header = page.locator('header').first();
+    const content = page.locator('#workspace-content');
+    const initial = await header.boundingBox();
+    if (!initial) throw new Error('The shared header is not visible.');
+    await content.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    expect(await content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    const after = await header.boundingBox();
+    if (!after) throw new Error('The shared header is not visible after scrolling.');
+    expect(Math.abs(after.y - initial.y)).toBeLessThan(0.5);
+  });
+
+  test('shared inset header keeps sign-out in the account menu', async ({ page }) => {
+    await page.goto('/app');
+    const header = page.locator('header').first();
+    const headerBox = await header.boundingBox();
+    const columnBox = await page.locator('#workspace-content').locator('..').boundingBox();
+    expect(headerBox).not.toBeNull();
+    expect(columnBox).not.toBeNull();
+    if (!headerBox || !columnBox) throw new Error('The shared header or workspace is not visible.');
+    expect(columnBox.y).toBe(8);
+    expect(Math.abs(headerBox.y - columnBox.y - 1)).toBeLessThan(0.5);
+    const headerInner = header.locator(':scope > div');
+    const content = page.locator('#workspace-content');
+    for (const element of [headerInner, content]) {
+      await expect(element).toHaveCSS('padding-left', '20px');
+      await expect(element).toHaveCSS('padding-right', '20px');
+    }
+    await expect(page.getByRole('button', { name: 'Tìm kiếm Sắp có' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Hướng dẫn sử dụng' })).toHaveAttribute('href', '/#cach-dung');
+
+    const account = page.locator('summary[aria-label^="Tài khoản:"]');
+    await account.focus();
+    await page.keyboard.press('Enter');
+    const signOut = page.getByRole('button', { name: 'Đăng xuất' });
+    await expect(signOut).toBeVisible();
+    await expect(signOut.locator('..')).toHaveAttribute('action', '/api/auth/signout');
+    await expectNoAccessibilityViolations(page);
+    await signOut.focus();
+    await page.keyboard.press('Escape');
+    await expect(signOut).toBeHidden();
+    await expect(account).toBeFocused();
+    await account.click();
+    await expect(signOut).toBeVisible();
+    await page.getByRole('heading', { name: 'Tổng quan hoạt động' }).click();
+    await expect(signOut).toBeHidden();
+  });
+
+  test('tablet navigation switches between the drawer and desktop sidebar at the breakpoint', async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 900 });
+    await page.goto('/app');
+    const toggle = page.locator('button[aria-controls="app-navigation"]');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await page.keyboard.press('Escape');
+    await expect(toggle).toBeFocused();
+
+    await page.setViewportSize({ width: 769, height: 900 });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const columnBox = await page.locator('#workspace-content').locator('..').boundingBox();
+    if (!columnBox) throw new Error('The shared workspace is not visible.');
+    expect(columnBox.y).toBe(8);
+  });
+
   test('meetings use the metadata API and remain owner-scoped for users', async ({ page }) => {
     await page.goto('/app/meetings');
 
@@ -249,6 +455,7 @@ test.describe('PR7 app dashboard and shell', () => {
     await expectNoAccessibilityViolations(page);
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('link', { name: /Gói hiện tại.*Xem quyền lợi/ })).toContainText('Chưa có gói đăng ký');
     await expectNoAccessibilityViolations(page);
     await page.keyboard.press('Escape');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -256,6 +463,29 @@ test.describe('PR7 app dashboard and shell', () => {
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
     ).toBeLessThanOrEqual(0);
+    await toggle.click();
+    await page.getByRole('link', { name: /Gói hiện tại.*Xem quyền lợi/ }).click();
+    await expect(page).toHaveURL(/\/app\/plan$/);
+    await expect(page.getByRole('heading', { name: 'Gói và quyền' })).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expectNoAccessibilityViolations(page);
+  });
+
+  test('desktop navigation can collapse and expand without losing its accessible links', async ({ page }) => {
+    await page.goto('/app');
+    const toggle = page.locator('button[aria-controls="app-navigation"]');
+    const meetings = page.getByRole('link', { name: 'Cuộc họp' });
+
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(meetings).toBeVisible();
+    await expectNoAccessibilityViolations(page);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(meetings).toBeVisible();
+    await meetings.click();
+    await expect(page.locator('header').first().getByText('Cuộc họp', { exact: true })).toBeVisible();
   });
 
   test('dashboard and meeting list have no dead internal destinations and meet WCAG 2.2 AA', async ({ page }) => {

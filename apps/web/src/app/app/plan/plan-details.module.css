@@ -1,0 +1,333 @@
+.page {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.pageHeading h1 {
+  margin: 0;
+  font-size: clamp(1.65rem, 2.2vw, 2.1rem);
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.pageHeading p {
+  margin-top: 0.35rem;
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+}
+
+.banner {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 1.5rem;
+  border-color: color-mix(in srgb, var(--primary) 16%, var(--border));
+  background: linear-gradient(110deg, var(--secondary), var(--card));
+  box-shadow: 0 8px 24px -20px color-mix(in srgb, var(--primary) 35%, transparent);
+}
+
+.bannerDetails {
+  min-width: 0;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.bannerDetails h2 {
+  margin: 0;
+  font-size: clamp(1.5rem, 2vw, 2rem);
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.bannerLabel {
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+}
+
+.roleBadge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.bannerActions {
+  display: grid;
+  max-width: 24rem;
+  justify-items: start;
+  gap: 0.6rem;
+}
+
+.bannerActions p {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.bannerActions a {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.tabCard {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+  box-shadow: 0 8px 24px -24px color-mix(in srgb, var(--foreground) 25%, transparent);
+}
+
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs button {
+  min-height: 3rem;
+  padding: 0.65rem 1rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    border-color 160ms ease;
+}
+
+.tabs button:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.tabs button[aria-selected='true'] {
+  border-bottom-color: var(--primary);
+  color: var(--primary);
+}
+
+.tabs button:focus-visible,
+.tabPanel:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.tabPanel {
+  padding: 1.25rem;
+}
+
+.groups,
+.permissionContent {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.sectionHeading {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.sectionHeading h2,
+.unscoped h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.sectionHeading p {
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.featureList {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+}
+
+.featureRow {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.6rem 0.25rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.875rem;
+}
+
+.featureRow > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.enabled,
+.disabled,
+.permissionGranted,
+.limitValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.enabled,
+.permissionGranted {
+  color: var(--primary);
+}
+
+.enabled svg,
+.disabled svg,
+.permissionGranted svg {
+  flex: 0 0 auto;
+}
+
+.disabled {
+  color: var(--muted-foreground);
+}
+
+.limitValue {
+  justify-content: flex-end;
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.permissionTable {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  text-align: left;
+}
+
+.permissionTable th,
+.permissionTable td {
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.permissionTable thead th {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.permissionTable th:first-child {
+  width: 46%;
+}
+
+.permissionTable tbody th {
+  font-weight: 500;
+}
+
+.unscoped {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.emptyState {
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.skeletonTitle,
+.skeletonBanner,
+.skeletonPanel,
+.skeletonPanel div {
+  border-radius: 0.75rem;
+  background: var(--muted);
+}
+
+.skeletonTitle {
+  width: min(16rem, 60%);
+  height: 2rem;
+}
+
+.skeletonBanner {
+  height: 10rem;
+}
+
+.skeletonPanel {
+  display: grid;
+  gap: 1rem;
+  padding: 1.5rem;
+}
+
+.skeletonPanel div {
+  height: 2.75rem;
+  background: var(--card);
+}
+
+.errorState {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+
+.errorState svg {
+  color: var(--destructive);
+}
+
+.errorState h1 {
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.errorState p {
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+}
+
+@media (max-width: 40rem) {
+  .banner {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 1rem;
+    padding: 1.25rem;
+  }
+
+  .tabPanel {
+    padding: 1rem;
+  }
+
+  .featureRow {
+    gap: 0.75rem;
+  }
+
+  .permissionTable th,
+  .permissionTable td {
+    padding: 0.65rem 0.4rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tabs button {
+    transition: none;
+  }
+}

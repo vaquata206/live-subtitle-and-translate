@@ -1,8 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { AlertCircle, Check, LockKeyhole, RefreshCw } from 'lucide-react';
+import { AlertCircle, AudioLines, Captions, Check, LockKeyhole, RefreshCw, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Badge } from '@lst/ui/components/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@lst/ui/components/card';
+import type { ReactNode } from 'react';
+import { DashboardMeetings } from './dashboard-meetings';
 import styles from './dashboard.module.css';
 
 type MetricsResponse = {
@@ -17,6 +21,7 @@ type DashboardProps = {
   timezone: string;
   metricsScope: 'own' | 'all';
   canReadMetrics: boolean;
+  canViewMeetings: boolean;
   initialMonth: string;
   initialStartDate: string;
   initialEndDate: string;
@@ -27,6 +32,7 @@ type DashboardProps = {
   canUseManagedLlm: boolean;
   canPublishLive: boolean;
   canSharePinLink: boolean;
+  extension: ReactNode;
 };
 
 function lastDayOfMonth(month: string) {
@@ -57,7 +63,7 @@ function errorText(status: number) {
 function quotaLabel(limit: number, unit: string) {
   if (limit === -1) return 'Không giới hạn';
   if (limit === 0) return 'Chưa có trong gói hiện tại';
-  return `Hạn mức ${formatNumber(limit)} ${unit} mỗi tháng`;
+  return `${formatNumber(limit)} ${unit} / tháng`;
 }
 
 function FeatureStatus({
@@ -97,6 +103,7 @@ export function Dashboard({
   timezone,
   metricsScope,
   canReadMetrics,
+  canViewMeetings,
   initialMonth,
   initialStartDate,
   initialEndDate,
@@ -107,6 +114,7 @@ export function Dashboard({
   canUseManagedLlm,
   canPublishLive,
   canSharePinLink,
+  extension,
 }: DashboardProps) {
   const [period, setPeriod] = useState<'month' | 'range'>('month');
   const [month, setMonth] = useState(initialMonth);
@@ -173,12 +181,9 @@ export function Dashboard({
         <div>
           <p className={styles.intro}>Chào {userName}</p>
           <h1 id="dashboard-title">Tổng quan hoạt động</h1>
-          <p className={styles.subtitle}>Mức sử dụng thật của các cuộc họp được ghi nhận trên máy chủ.</p>
+          <p className={styles.subtitle}>Theo dõi cuộc họp và mức sử dụng được ghi nhận trên máy chủ.</p>
         </div>
-        <div className={styles.scope}>
-          <span className={styles.scopeDot} aria-hidden="true" />
-          {metricsScope === 'all' ? 'Toàn hệ thống' : 'Tài khoản của bạn'}
-        </div>
+        <Badge variant="secondary">{metricsScope === 'all' ? 'Toàn hệ thống' : 'Tài khoản của bạn'}</Badge>
       </header>
 
       <section className={styles.periodSection} aria-labelledby="period-heading">
@@ -267,26 +272,42 @@ export function Dashboard({
         ) : metrics ? (
           <>
             <div className={styles.metricGrid} aria-busy={loading}>
-              <article className={`${styles.metric} ${styles.metricStt}`}>
-                <h3>Phút phụ đề</h3>
-                <p className={styles.metricValue}>{formatNumber(metrics.metrics.sttMinutes, 2)}</p>
-                <p className={styles.metricDetail}>{formatNumber(metrics.metrics.sttSeconds)} giây đã xử lý</p>
-                <p className={styles.metricLimit}>{quotaLabel(sttLimit, 'phút')}</p>
-              </article>
-              <article className={`${styles.metric} ${styles.metricLlm}`}>
-                <h3>Token AI</h3>
-                <p className={styles.metricValue}>{formatNumber(metrics.metrics.llmTokens)}</p>
-                <p className={styles.metricDetail}>Token provider ghi nhận</p>
-                <p className={styles.metricLimit}>{quotaLabel(llmTokenLimit, 'token')}</p>
-              </article>
-              <article className={`${styles.metric} ${styles.metricMeetings}`}>
-                <h3>Cuộc họp</h3>
-                <p className={styles.metricValue}>{formatNumber(metrics.metrics.meetingCount)}</p>
-                <p className={styles.metricDetail}>Bắt đầu trong kỳ đã chọn</p>
-                <p className={styles.metricLimit}>
-                  {isAdmin ? 'Đang tính cả cuộc họp trực tiếp' : 'Theo thời điểm bắt đầu'}
-                </p>
-              </article>
+              <Card className={styles.metric}>
+                <CardHeader>
+                  <div className={styles.metricTitle}>
+                    <CardTitle>Phút phụ đề</CardTitle>
+                    <Captions size={19} aria-hidden="true" />
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <p className={styles.metricValue}>{formatNumber(metrics.metrics.sttMinutes, 2)}</p>
+                  <p className={styles.metricDetail}>{formatNumber(metrics.metrics.sttSeconds)} giây đã xử lý</p>
+                </CardContent>
+              </Card>
+              <Card className={styles.metric}>
+                <CardHeader>
+                  <div className={styles.metricTitle}>
+                    <CardTitle>Token AI</CardTitle>
+                    <Sparkles size={19} aria-hidden="true" />
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <p className={styles.metricValue}>{formatNumber(metrics.metrics.llmTokens)}</p>
+                  <p className={styles.metricDetail}>Token nhà cung cấp ghi nhận</p>
+                </CardContent>
+              </Card>
+              <Card className={styles.metric}>
+                <CardHeader>
+                  <div className={styles.metricTitle}>
+                    <CardTitle>Cuộc họp</CardTitle>
+                    <AudioLines size={19} aria-hidden="true" />
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <p className={styles.metricValue}>{formatNumber(metrics.metrics.meetingCount)}</p>
+                  <p className={styles.metricDetail}>Bắt đầu trong kỳ đã chọn</p>
+                </CardContent>
+              </Card>
             </div>
             {isEmpty && (
               <p className={styles.emptyState} role="status">
@@ -301,41 +322,61 @@ export function Dashboard({
         )}
       </section>
 
-      <section className={styles.featuresSection} aria-labelledby="features-heading">
-        <div className={styles.metricsHeading}>
-          <div>
-            <h2 id="features-heading">Tính năng web</h2>
-            <p>Trạng thái theo gói hiện tại; quyền truy cập vẫn được kiểm tra trên máy chủ.</p>
+      <div className={styles.workspaceColumn}>
+        <DashboardMeetings canViewMeetings={canViewMeetings} timezone={timezone} />
+        <div className={styles.extensionSection}>{extension}</div>
+      </div>
+      <div className={styles.sideColumn}>
+        <section className={styles.quotaSection} aria-labelledby="quota-heading">
+          <div className={styles.sideHeading}>
+            <h2 id="quota-heading">Hạn mức gói</h2>
+            <p>Hạn mức tài khoản mỗi tháng, không phụ thuộc kỳ báo cáo.</p>
           </div>
-          {isAdmin && <span className={styles.adminStatus}>Không giới hạn cho quản trị viên</span>}
-        </div>
-        <div className={styles.featureGrid}>
-          <FeatureStatus
-            title="STT do máy chủ"
-            description="Nhận phụ đề bằng dịch vụ được quản lý trên máy chủ."
-            enabled={canUseManagedStt}
-            isAdmin={isAdmin}
-          />
-          <FeatureStatus
-            title="Biên bản bằng AI máy chủ"
-            description="Tạo biên bản với mô hình AI do nền tảng cung cấp."
-            enabled={canUseManagedLlm}
-            isAdmin={isAdmin}
-          />
-          <FeatureStatus
-            title="Phát cuộc họp lên web"
-            description="Đồng bộ cuộc họp trực tiếp từ extension."
-            enabled={canPublishLive}
-            isAdmin={isAdmin}
-          />
-          <FeatureStatus
-            title="Chia sẻ bằng link và mã PIN"
-            description="Cho phép người xem mở nội dung đã chia sẻ."
-            enabled={canSharePinLink}
-            isAdmin={isAdmin}
-          />
-        </div>
-      </section>
+          <dl className={styles.quotaList}>
+            <div>
+              <dt>Phụ đề</dt>
+              <dd>{quotaLabel(sttLimit, 'phút')}</dd>
+            </div>
+            <div>
+              <dt>AI</dt>
+              <dd>{quotaLabel(llmTokenLimit, 'token')}</dd>
+            </div>
+          </dl>
+        </section>
+        <section className={styles.featuresSection} aria-labelledby="features-heading">
+          <div className={styles.sideHeading}>
+            <h2 id="features-heading">Tính năng web</h2>
+            <p>Trạng thái theo gói hiện tại.</p>
+            {isAdmin && <span className={styles.adminStatus}>Không giới hạn cho quản trị viên</span>}
+          </div>
+          <div className={styles.featureGrid}>
+            <FeatureStatus
+              title="STT do máy chủ"
+              description="Nhận phụ đề bằng dịch vụ được quản lý trên máy chủ."
+              enabled={canUseManagedStt}
+              isAdmin={isAdmin}
+            />
+            <FeatureStatus
+              title="Biên bản bằng AI máy chủ"
+              description="Tạo biên bản với mô hình AI do nền tảng cung cấp."
+              enabled={canUseManagedLlm}
+              isAdmin={isAdmin}
+            />
+            <FeatureStatus
+              title="Phát cuộc họp lên web"
+              description="Đồng bộ cuộc họp trực tiếp từ extension."
+              enabled={canPublishLive}
+              isAdmin={isAdmin}
+            />
+            <FeatureStatus
+              title="Chia sẻ bằng link và mã PIN"
+              description="Cho phép người xem mở nội dung đã chia sẻ."
+              enabled={canSharePinLink}
+              isAdmin={isAdmin}
+            />
+          </div>
+        </section>
+      </div>
     </section>
   );
 }

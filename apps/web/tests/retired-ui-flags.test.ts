@@ -21,7 +21,7 @@ vi.mock('@/lib/auth/server', () => ({
 }));
 vi.mock('@/lib/auth/authorization', () => ({
   getUserPermissions: async () => fixtures.permissions,
-  getUserRole: async () => ({ key: 'user' }),
+  getUserRole: async () => ({ key: 'user', name: 'User' }),
   hasPermission: (permissions: string[], permission: string) => permissions.includes(permission),
   applyRoleEntitlementBypass: (_role: string, entitlements: unknown) => entitlements,
 }));
@@ -29,6 +29,7 @@ vi.mock('@/lib/auth/entitlements', () => ({
   resolveUserEntitlements: async () => ({ values: {} }),
   resolveEffectiveUserEntitlements: async () => ({ values: { 'share.pin_link': false, 'publish.live': false } }),
 }));
+vi.mock('@/lib/subscriptions', () => ({ getActiveSubscriptionPlan: async () => null }));
 vi.mock('../src/app/app/dashboard', () => ({ Dashboard: () => null }));
 vi.mock('../src/app/app/extension-connection', () => ({ ExtensionConnection: () => null }));
 vi.mock('../src/app/app/app-shell', () => ({ AppShell: () => null }));
@@ -49,7 +50,7 @@ describe('retired UI flags', () => {
   it('shows the current dashboard even when the old flag is false', async () => {
     vi.stubEnv('APP_DASHBOARD_V1_ENABLED', 'false');
     const page = await AppDashboardPage();
-    expect(page.props.children[0].props).toMatchObject({ userName: 'User', timezone: 'UTC' });
+    expect(page.props.children.props).toMatchObject({ userName: 'User', timezone: 'UTC' });
   });
 
   it('keeps meeting navigation and pages available when the old flag is false', async () => {
