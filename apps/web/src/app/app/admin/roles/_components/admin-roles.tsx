@@ -20,6 +20,13 @@ export default function AdminRolesPage() {
     roles,
     assignableRoles,
     users,
+    usersTotalCount,
+    userOffset,
+    userSearch,
+    userPageSize,
+    usersLoading,
+    changeUserPage,
+    changeUserSearch,
     permissions,
     busy,
     usersError,
@@ -98,7 +105,7 @@ export default function AdminRolesPage() {
               <p>Trong danh sách quản trị</p>
             </div>
           </CardHeader>
-          <CardContent className={styles.summaryValue}>{users.length}</CardContent>
+          <CardContent className={styles.summaryValue}>{usersTotalCount}</CardContent>
         </Card>
         <Card className={styles.summaryCard}>
           <CardHeader className={styles.summaryHeader}>
@@ -120,7 +127,7 @@ export default function AdminRolesPage() {
             Vai trò <Badge variant="secondary">{roles.length}</Badge>
           </button>
           <button type="button" role="tab" aria-selected={activeTab === 'users'} onClick={() => setActiveTab('users')}>
-            Người dùng <Badge variant="secondary">{users.length}</Badge>
+            Người dùng <Badge variant="secondary">{usersTotalCount}</Badge>
           </button>
         </div>
 
@@ -140,10 +147,17 @@ export default function AdminRolesPage() {
           <div className={styles.tabPanel} role="tabpanel">
             <UserList
               users={users}
+              totalCount={usersTotalCount}
+              offset={userOffset}
+              search={userSearch}
+              pageSize={userPageSize}
+              usersLoading={usersLoading}
               assignableRoles={assignableRoles}
               usersError={usersError}
               canAssignRoles={canAssignRoles}
               assigningUserId={assigningUserId}
+              onPageChange={changeUserPage}
+              onSearchChange={changeUserSearch}
               onAssignRole={(user, roleId) => void assignRole(user, roleId)}
             />
           </div>

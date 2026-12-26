@@ -103,6 +103,15 @@ Protocol hiện tại là 4; server vẫn chấp nhận phiên bản 1–3 và b
 5. Role tùy chỉnh không tự động kế thừa quyền admin hoặc bypass entitlement.
 6. Giữ cột `users.role` enum hiện tại trong giai đoạn chuyển đổi. Backfill role mới, dual-read/write các role hệ thống, rồi chỉ xem xét xóa cột cũ sau đợt triển khai tương thích và phê duyệt riêng.
 
+### API quản trị danh sách và chi tiết tài khoản
+
+- `GET /api/admin/users`, `POST /api/admin/users` và `GET /api/admin/users/{id}` yêu cầu actor đã xác thực và permission `users.read`; thiếu đăng nhập trả `401`, thiếu quyền trả `403`.
+- Danh sách nhận `limit` (mặc định `25`, tối đa `100`) và `offset` (mặc định `0`). Phản hồi gồm `users`, `totalCount` và `canAssignRole`; mỗi user có email nhưng không có các trường chỉ dành cho chi tiết. Danh sách được sắp theo ngày tạo rồi ID; response không được cache.
+- `POST /api/admin/users` nhận thêm `search` trong JSON body (tối đa 254 ký tự), tìm không phân biệt hoa thường theo tên, email hoặc tên role trên toàn bộ tài khoản chưa xóa mềm. `totalCount` tính số kết quả sau lọc; `offset` và `limit` áp dụng sau lọc. Không đưa email hoặc nội dung tìm kiếm vào URL hay log; lỗi truy vấn trả `500 internal_error` và chỉ log actor ID.
+- Danh sách quản trị thông thường không chứa tài khoản có trạng thái `deleted`; trạng thái `locked` vẫn được liệt kê.
+- Chi tiết tra cứu theo ID vẫn trả trạng thái `deleted` để quản trị viên có thể nhận biết tài khoản đã xóa mềm. Response chỉ gồm `name`, `email`, `role`, `plan`, `status` và `createdAt`. `plan` là `null` nếu tài khoản không có subscription trạng thái `active` hoặc `trialing`; không tìm thấy ID trả `404`, input không hợp lệ trả `400`.
+- Số người dùng được gán cho từng role cũng loại trừ tài khoản đã xóa mềm, để khớp với danh sách quản trị thông thường. Tài khoản đã xóa vẫn giữ quan hệ role trong DB để bảo toàn dữ liệu và ràng buộc tham chiếu.
+
 ## Các quyết định đã chốt
 
 - Viewer công khai được nằm trong V1; mỗi cuộc họp dùng một mã truy cập riêng.

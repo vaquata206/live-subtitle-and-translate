@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   AssignRoleSchema,
+  AdminUserDetailResponseSchema,
+  AdminUsersQuerySchema,
+  AdminUsersResponseSchema,
+  AdminUsersSearchSchema,
   CreateRoleSchema,
   ExtensionOAuthCompletionSchema,
   ExtensionShareRequestSchema,
@@ -83,6 +87,52 @@ describe('role administration schemas', () => {
   it('requires UUIDs at role assignment boundaries', () => {
     expect(AssignRoleSchema.safeParse({ roleId: '00000000-0000-4000-8000-000000000001' }).success).toBe(true);
     expect(AssignRoleSchema.safeParse({ roleId: 'admin' }).success).toBe(false);
+  });
+
+  it('applies bounded defaults to account-list pagination', () => {
+    expect(AdminUsersQuerySchema.parse({})).toEqual({ limit: 25, offset: 0 });
+    expect(AdminUsersQuerySchema.parse({ limit: '100', offset: '25' })).toEqual({ limit: 100, offset: 25 });
+    expect(AdminUsersQuerySchema.safeParse({ limit: '101', offset: '0' }).success).toBe(false);
+    expect(AdminUsersQuerySchema.safeParse({ limit: '25', offset: '-1' }).success).toBe(false);
+    expect(AdminUsersQuerySchema.safeParse({ limit: '25', offset: '0', includeDeleted: 'true' }).success).toBe(false);
+    expect(AdminUsersSearchSchema.parse({ search: '  synthetic  ' })).toEqual({
+      limit: 25,
+      offset: 0,
+      search: 'synthetic',
+    });
+    expect(AdminUsersSearchSchema.safeParse({ search: 'x'.repeat(255) }).success).toBe(false);
+  });
+
+  it('keeps account detail fields explicit and allows a missing active plan', () => {
+    const user = {
+      name: null,
+      email: 'synthetic@example.test',
+      role: 'Quản trị viên',
+      plan: null,
+      status: 'active',
+      createdAt: '2026-12-26T00:00:00.000Z',
+    };
+
+    expect(AdminUserDetailResponseSchema.safeParse({ user }).success).toBe(true);
+    expect(AdminUserDetailResponseSchema.safeParse({ user: { ...user, email: 'invalid' } }).success).toBe(false);
+    expect(AdminUserDetailResponseSchema.safeParse({ user: { ...user, token: 'secret' } }).success).toBe(false);
+    expect(
+      AdminUsersResponseSchema.safeParse({
+        users: [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            name: 'Synthetic',
+            email: 'synthetic@example.test',
+            roleId: null,
+            roleName: null,
+            isCurrentUser: false,
+          },
+        ],
+        totalCount: 1,
+        canAssignRole: false,
+        email: 'synthetic@example.test',
+      }).success,
+    ).toBe(false);
   });
 });
 

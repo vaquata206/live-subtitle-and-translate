@@ -95,6 +95,8 @@ app/app/admin/roles/
 
 Không tạo thư mục trống; có thể nhóm component theo chức năng trong `_components/` và đặt CSS Module cạnh component sử dụng. Các file đặc biệt của App Router và CSS Module dành riêng cho chính `page.tsx` hoặc `layout.tsx` có thể đặt cạnh entry point. Thư mục bắt đầu bằng `_` không được App Router đưa vào URL, nhưng **không phải ranh giới bảo mật**.
 
+Browser API client có thể dùng `requestJson` từ `apps/web/src/lib/api-client.ts` cho endpoint trả JSON: truyền dữ liệu qua `json`, các tùy chọn `fetch` (bao gồm `signal`) vẫn được giữ nguyên. Lỗi HTTP là `ApiError` với `status` và `code`; lỗi mạng, hủy request và JSON thành công không hợp lệ được chuyển tiếp. Kiểu generic chỉ hỗ trợ TypeScript, không validate dữ liệu runtime; dùng schema protocol khi cần kiểm tra response. Các endpoint stream hoặc phản hồi không có JSON giữ cách xử lý riêng.
+
 Ví dụ thực tế cho workspace `/app`:
 
 ```text

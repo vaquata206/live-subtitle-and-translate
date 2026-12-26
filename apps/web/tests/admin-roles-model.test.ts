@@ -3,7 +3,6 @@ import {
   adminErrorMessage,
   countAssignedRoleUsers,
   filterRoles,
-  filterUsers,
   mapPermissionCatalog,
 } from '../src/app/app/admin/roles/_lib/admin-roles-model';
 
@@ -16,16 +15,6 @@ describe('admin roles model', () => {
 
     expect(filterRoles(roles, 'quản')).toEqual([roles[0]]);
     expect(filterRoles(roles, '  admin  ').map((role) => role.id)).toEqual(['1']);
-  });
-
-  it('filters users by name or role name', () => {
-    const users = [
-      { id: '1', name: 'Nguyễn An', roleId: 'r1', roleName: 'Quản trị', isCurrentUser: false },
-      { id: '2', name: 'Trần Bình', roleId: 'r2', roleName: 'Nhân sự', isCurrentUser: true },
-    ];
-
-    expect(filterUsers(users, 'an')).toEqual([users[0]]);
-    expect(filterUsers(users, 'nhân')).toEqual([users[1]]);
   });
 
   it('maps known permissions and preserves unknown keys', () => {
