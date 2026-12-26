@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { count, eq, schema } from '@lst/db';
+import { and, count, eq, schema, sql } from '@lst/db';
 import { permissionCatalog } from '@lst/db/permissions';
 import { CreateRoleSchema } from '@lst/protocol/auth';
 import { NextResponse, type NextRequest } from 'next/server';
@@ -21,7 +21,10 @@ export const GET = withWebAuth(async (_request: Request, actor) => {
           .select({ key: rolePermissions.permissionKey })
           .from(rolePermissions)
           .where(eq(rolePermissions.roleId, role.id)),
-        auth.db.select({ count: count() }).from(users).where(eq(users.roleId, role.id)),
+        auth.db
+          .select({ count: count() })
+          .from(users)
+          .where(and(eq(users.roleId, role.id), sql`${users.accountStatus} <> 'deleted'`)),
       ]);
       return {
         id: role.id,

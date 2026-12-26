@@ -1,4 +1,5 @@
-import type { AdminRole, AdminUser, AssignableRole } from './admin-roles-types';
+import { ADMIN_USERS_PAGE_SIZE, AdminUsersResponseSchema, type AdminUsersResponse } from '@lst/protocol/auth';
+import type { AdminRole, AssignableRole } from './admin-roles-types';
 
 async function adminApi<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -20,8 +21,14 @@ export function getAssignableRoles() {
   return adminApi<{ roles: AssignableRole[] }>('/api/admin/roles/assignable');
 }
 
-export function getAdminUsers() {
-  return adminApi<{ users: AdminUser[]; canAssignRole: boolean }>('/api/admin/users');
+export async function getAdminUsers(offset: number, search: string, signal?: AbortSignal): Promise<AdminUsersResponse> {
+  const response = await adminApi<unknown>('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify({ limit: ADMIN_USERS_PAGE_SIZE, offset, search }),
+    signal,
+    cache: 'no-store',
+  });
+  return AdminUsersResponseSchema.parse(response);
 }
 
 export function createAdminRole(input: { name: string; permissions: string[] }) {

@@ -1,3 +1,5 @@
+import type { AdminUsersResponse } from '@lst/protocol/auth';
+
 export type AdminRole = {
   id: string;
   name: string;
@@ -6,13 +8,7 @@ export type AdminRole = {
   assignedUsers: number;
 };
 
-export type AdminUser = {
-  id: string;
-  name: string;
-  roleId: string | null;
-  roleName: string | null;
-  isCurrentUser: boolean;
-};
+export type AdminUser = AdminUsersResponse['users'][number];
 
 export type AdminPermission = {
   key: string;

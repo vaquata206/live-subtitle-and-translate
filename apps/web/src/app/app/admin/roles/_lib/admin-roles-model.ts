@@ -1,4 +1,4 @@
-import type { AdminPermission, AdminRole, AdminUser } from './admin-roles-types';
+import type { AdminPermission, AdminRole } from './admin-roles-types';
 
 const errorLabels: Record<string, string> = {
   unauthorized: 'Bạn cần đăng nhập lại.',
@@ -45,13 +45,6 @@ export function filterRoles(roles: AdminRole[], search: string) {
   return normalized
     ? roles.filter((role) => `${role.name} ${role.systemKey ?? ''}`.toLowerCase().includes(normalized))
     : roles;
-}
-
-export function filterUsers(users: AdminUser[], search: string) {
-  const normalized = search.trim().toLowerCase();
-  return normalized
-    ? users.filter((user) => `${user.name} ${user.roleName ?? ''}`.toLowerCase().includes(normalized))
-    : users;
 }
 
 export function countAssignedRoleUsers(roles: AdminRole[]) {

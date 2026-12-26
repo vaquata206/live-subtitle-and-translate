@@ -50,6 +50,86 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(page.getByRole('link', { name: 'Nâng cấp' })).toHaveCount(0);
   });
 
+  test('admin user list pages through non-deleted accounts', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
+    await page.route('**/api/admin/roles', async (route) => {
+      await route.fulfill({ json: { roles: [], permissionCatalog: {} } });
+    });
+    await page.route('**/api/admin/roles/assignable', async (route) => {
+      await route.fulfill({ json: { roles: [] } });
+    });
+    const requests: Array<{ offset: number; search: string }> = [];
+    await page.route('**/api/admin/users**', async (route) => {
+      const { offset, search } = route.request().postDataJSON() as { offset: number; search: string };
+      requests.push({ offset, search });
+      if (search) {
+        await route.fulfill({
+          json: {
+            users: [
+              {
+                id: '00000000-0000-4000-8000-000000000026',
+                name: 'Synthetic user 26',
+                email: 'user26@example.test',
+                roleId: null,
+                roleName: null,
+                isCurrentUser: false,
+              },
+            ],
+            totalCount: 1,
+            canAssignRole: false,
+          },
+        });
+        return;
+      }
+      const users =
+        offset === 0
+          ? Array.from({ length: 25 }, (_, index) => ({
+              id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+              name: `Synthetic user ${index + 1}`,
+              email: `user${index + 1}@example.test`,
+              roleId: null,
+              roleName: null,
+              isCurrentUser: false,
+            }))
+          : [
+              {
+                id: '00000000-0000-4000-8000-000000000026',
+                name: 'Synthetic user 26',
+                email: 'user26@example.test',
+                roleId: null,
+                roleName: null,
+                isCurrentUser: false,
+              },
+            ];
+      await route.fulfill({ json: { users, totalCount: 26, canAssignRole: false } });
+    });
+
+    await page.goto('/app/admin/roles');
+    await page.getByRole('tab', { name: /Người dùng/ }).click();
+    await expect(page.getByRole('button', { name: 'Trang sau' })).toBeEnabled();
+    await page.getByRole('button', { name: 'Trang sau' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Synthetic user 26' })).toBeVisible();
+    await expect(page.getByText('Trang 2 / 2', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Trang trước' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Trang sau' })).toBeDisabled();
+    expect(requests).toContainEqual({ offset: 25, search: '' });
+    await page.getByLabel('Tìm người dùng').fill('user26@example.test');
+    await expect(page.getByText('user26@example.test', { exact: true })).toBeVisible();
+    await expect(page.getByText('Trang 1 / 1', { exact: true })).toBeVisible();
+    expect(requests).toContainEqual({ offset: 0, search: 'user26@example.test' });
+    const accessibility = await new AxeBuilder({ page }).include('nav[aria-label="Phân trang người dùng"]').analyze();
+    expect(accessibility.violations).toEqual([]);
+    await page.setViewportSize({ width: 390, height: 700 });
+    await page.getByLabel('Tìm người dùng').focus();
+    await expect(page.getByLabel('Tìm người dùng')).toBeFocused();
+    await expect(page.getByText('user26@example.test', { exact: true })).toBeVisible();
+    const mobileAccessibility = await new AxeBuilder({ page })
+      .include('nav[aria-label="Phân trang người dùng"]')
+      .analyze();
+    expect(mobileAccessibility.violations).toEqual([]);
+  });
+
   test('role dialog keeps its actions visible while its permission list scrolls', async ({ page }) => {
     await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
     const permissionCatalog = Object.fromEntries(
