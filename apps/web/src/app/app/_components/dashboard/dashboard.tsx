@@ -2,19 +2,12 @@
 
 import Link from 'next/link';
 import { AlertCircle, AudioLines, Captions, Check, LockKeyhole, RefreshCw, Sparkles } from 'lucide-react';
-import { useEffect, useState } from 'react';
 import { Badge } from '@lst/ui/components/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@lst/ui/components/card';
 import type { ReactNode } from 'react';
 import { DashboardMeetings } from './dashboard-meetings';
 import styles from './dashboard.module.css';
-
-type MetricsResponse = {
-  scope: 'own' | 'all';
-  timezone: string;
-  range: { startDate: string; endDate: string };
-  metrics: { sttSeconds: number; sttMinutes: number; llmTokens: number; meetingCount: number };
-};
+import { useDashboardMetrics } from '../../_hooks/use-dashboard-metrics';
 
 type DashboardProps = {
   userName: string;
@@ -35,29 +28,8 @@ type DashboardProps = {
   extension: ReactNode;
 };
 
-function lastDayOfMonth(month: string) {
-  const [year, value] = month.split('-').map(Number);
-  return new Date(Date.UTC(year, value, 0)).getUTCDate();
-}
-
 function formatNumber(value: number, maximumFractionDigits = 0) {
   return new Intl.NumberFormat('vi-VN', { maximumFractionDigits }).format(value);
-}
-
-function formatMonth(month: string) {
-  if (!/^\d{4}-\d{2}$/.test(month) || Number(month.slice(5, 7)) < 1 || Number(month.slice(5, 7)) > 12) {
-    return 'tháng đã chọn';
-  }
-  return new Intl.DateTimeFormat('vi-VN', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(
-    new Date(`${month}-01T12:00:00.000Z`),
-  );
-}
-
-function errorText(status: number) {
-  if (status === 401) return 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.';
-  if (status === 403) return 'Tài khoản chưa được cấp quyền xem số liệu này.';
-  if (status === 400) return 'Khoảng thời gian chưa hợp lệ. Hãy kiểm tra ngày bắt đầu và kết thúc.';
-  return 'Không tải được số liệu. Hãy thử lại.';
 }
 
 function quotaLabel(limit: number, unit: string) {
@@ -116,65 +88,27 @@ export function Dashboard({
   canSharePinLink,
   extension,
 }: DashboardProps) {
-  const [period, setPeriod] = useState<'month' | 'range'>('month');
-  const [month, setMonth] = useState(initialMonth);
-  const [startDate, setStartDate] = useState(initialStartDate);
-  const [endDate, setEndDate] = useState(initialEndDate);
-  const [requestResult, setRequestResult] = useState<{
-    key: string;
-    metrics?: MetricsResponse;
-    error?: string;
-  } | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
-
-  let query = `scope=${metricsScope}`;
-  let validationError = '';
-  if (period === 'month') {
-    if (!/^\d{4}-\d{2}$/.test(month) || Number(month.slice(5, 7)) < 1 || Number(month.slice(5, 7)) > 12) {
-      validationError = 'Hãy chọn một tháng hợp lệ.';
-    } else {
-      const lastDay = lastDayOfMonth(month);
-      query += `&startDate=${month}-01&endDate=${month}-${String(lastDay).padStart(2, '0')}`;
-    }
-  } else if (!startDate || !endDate || startDate > endDate) {
-    validationError = 'Ngày bắt đầu phải nằm trước hoặc trùng ngày kết thúc.';
-  } else {
-    query += `&startDate=${startDate}&endDate=${endDate}`;
-  }
-  const requestKey = `${query}:${reloadKey}`;
-  const matchingResult = requestResult?.key === requestKey ? requestResult : null;
-  const metrics = validationError ? null : (matchingResult?.metrics ?? null);
-  const error = validationError || matchingResult?.error || '';
-  const loading = canReadMetrics && !validationError && matchingResult === null;
-
-  useEffect(() => {
-    if (!canReadMetrics || validationError) return;
-    const controller = new AbortController();
-    fetch(`/api/metrics?${query}`, { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) {
-          setRequestResult({ key: requestKey, error: errorText(response.status) });
-          return;
-        }
-        const result = (await response.json()) as MetricsResponse;
-        setRequestResult({ key: requestKey, metrics: result });
-      })
-      .catch((cause: unknown) => {
-        if (cause instanceof DOMException && cause.name === 'AbortError') return;
-        setRequestResult({ key: requestKey, error: 'Không thể kết nối để tải số liệu. Hãy thử lại.' });
-      });
-
-    return () => controller.abort();
-  }, [canReadMetrics, query, requestKey, validationError]);
+  const {
+    period,
+    setPeriod,
+    month,
+    setMonth,
+    startDate,
+    setStartDate,
+    endDate,
+    setEndDate,
+    metrics,
+    error,
+    loading,
+    selectedPeriod,
+    retry,
+  } = useDashboardMetrics({ canReadMetrics, metricsScope, initialMonth, initialStartDate, initialEndDate });
 
   const isEmpty =
     metrics !== null &&
     metrics.metrics.sttSeconds === 0 &&
     metrics.metrics.llmTokens === 0 &&
     metrics.metrics.meetingCount === 0;
-  const selectedPeriod =
-    period === 'month' ? (month ? formatMonth(month) : 'tháng đã chọn') : `${startDate} – ${endDate}`;
-
   return (
     <section className={styles.dashboard} aria-labelledby="dashboard-title">
       <header className={styles.header}>
@@ -260,7 +194,7 @@ export function Dashboard({
           <div className={styles.errorState} role="alert">
             <AlertCircle size={20} aria-hidden="true" />
             <p>{error}</p>
-            <button type="button" onClick={() => setReloadKey((value) => value + 1)}>
+            <button type="button" onClick={retry}>
               <RefreshCw size={16} aria-hidden="true" />
               Thử lại
             </button>

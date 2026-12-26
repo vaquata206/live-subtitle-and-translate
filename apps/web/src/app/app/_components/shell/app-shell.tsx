@@ -6,18 +6,16 @@ import {
   AudioLines,
   ArrowUpRight,
   Captions,
-  ChevronDown,
   CircleHelp,
   LayoutDashboard,
-  LogOut,
   Menu,
   PackageCheck,
-  UserRound,
   UsersRound,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { AccountMenu } from './account-menu';
 import styles from './app-shell.module.css';
+import { useAppNavigation } from '../../_hooks/use-app-navigation';
 
 export function AppShell({
   children,
@@ -36,13 +34,9 @@ export function AppShell({
   canViewDashboard: boolean;
   canViewMeetings: boolean;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
-  const [isMobile, setIsMobile] = useState(false);
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const { collapsed, isMobile, mobileOpen, toggleRef, sidebarRef, toggleNavigation, closeMobileNavigation } =
+    useAppNavigation();
   const pathname = usePathname();
-  const toggleRef = useRef<HTMLButtonElement>(null);
-  const sidebarRef = useRef<HTMLElement>(null);
-  const accountRef = useRef<HTMLDetailsElement>(null);
   const planLabel = planName ?? 'Chưa có gói đăng ký';
   const roleLabel = roleName ?? 'Chưa xác định';
   const isPlanPage = pathname === '/app/plan' || pathname.startsWith('/app/plan/');
@@ -53,88 +47,6 @@ export function AppShell({
       : isPlanPage
         ? 'Gói và quyền'
         : 'Tổng quan';
-
-  useEffect(() => {
-    const media = window.matchMedia('(max-width: 48rem)');
-    const updateViewport = () => {
-      setIsMobile(media.matches);
-      setMobileOpen(false);
-      if (media.matches) setCollapsed(false);
-    };
-    updateViewport();
-    media.addEventListener('change', updateViewport);
-    return () => media.removeEventListener('change', updateViewport);
-  }, []);
-
-  useEffect(() => {
-    if (!mobileOpen) return;
-    sidebarRef.current?.querySelector<HTMLElement>('a')?.focus();
-
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        setMobileOpen(false);
-        toggleRef.current?.focus();
-        return;
-      }
-      if (event.key !== 'Tab' || !sidebarRef.current) return;
-
-      const focusable = sidebarRef.current.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
-      }
-    }
-
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [mobileOpen]);
-
-  useEffect(() => {
-    function closeOutside(event: Event) {
-      const account = accountRef.current;
-      if (account?.open && event.target instanceof Node && !account.contains(event.target)) {
-        account.open = false;
-      }
-    }
-
-    function closeOnEscape(event: KeyboardEvent) {
-      const account = accountRef.current;
-      if (event.key === 'Escape' && account?.open) {
-        event.preventDefault();
-        account.open = false;
-        account.querySelector('summary')?.focus();
-      }
-    }
-
-    document.addEventListener('pointerdown', closeOutside);
-    document.addEventListener('focusin', closeOutside);
-    document.addEventListener('keydown', closeOnEscape);
-    return () => {
-      document.removeEventListener('pointerdown', closeOutside);
-      document.removeEventListener('focusin', closeOutside);
-      document.removeEventListener('keydown', closeOnEscape);
-    };
-  }, []);
-
-  function toggleNavigation() {
-    if (isMobile) {
-      setMobileOpen((open) => !open);
-    } else {
-      setCollapsed((value) => !value);
-    }
-  }
-
-  function closeMobileNavigation() {
-    setMobileOpen(false);
-    toggleRef.current?.focus();
-  }
 
   return (
     <div className={`${styles.shell} ${collapsed ? styles.collapsed : ''} ${mobileOpen ? styles.mobileOpen : ''}`}>
@@ -259,31 +171,7 @@ export function AppShell({
               <span>{currentPage}</span>
             </div>
             <div className={styles.headerActions}>
-              <details ref={accountRef} className={styles.account}>
-                <summary className={styles.accountTrigger} aria-label={`Tài khoản: ${userName} Vai trò: ${roleLabel}`}>
-                  <span className={styles.avatar} aria-hidden="true">
-                    <UserRound size={17} />
-                  </span>
-                  <span className={styles.accountIdentity} title={`Vai trò: ${roleLabel}`}>
-                    <span className={styles.accountName}>{userName}</span>{' '}
-                    <span className={styles.accountRole}>{roleLabel}</span>
-                  </span>
-                  <ChevronDown size={16} className={styles.accountChevron} aria-hidden="true" />
-                </summary>
-                <div className={styles.accountMenu}>
-                  <div className={styles.accountHeading}>
-                    <span>Tài khoản</span>
-                    <strong>{userName}</strong>
-                    <span>{roleLabel}</span>
-                  </div>
-                  <form action="/api/auth/signout" method="post">
-                    <button className={styles.signOut} type="submit">
-                      <LogOut size={17} aria-hidden="true" />
-                      Đăng xuất
-                    </button>
-                  </form>
-                </div>
-              </details>
+              <AccountMenu userName={userName} roleLabel={roleLabel} />
             </div>
           </div>
         </header>

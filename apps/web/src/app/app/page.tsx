@@ -6,8 +6,8 @@ import { getCurrentUser, getServerDb } from '@/lib/auth/server';
 import { resolveUserEntitlements } from '@/lib/auth/entitlements';
 import { resolveMetricsRange } from '@/lib/metrics/date-range';
 import styles from './page.module.css';
-import { Dashboard } from './dashboard';
-import { ExtensionConnection } from './extension-connection';
+import { Dashboard } from './_components/dashboard/dashboard';
+import { ExtensionConnection } from './_components/dashboard/extension-connection';
 
 export const metadata: Metadata = {
   title: 'Tổng quan',

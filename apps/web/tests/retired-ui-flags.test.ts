@@ -30,9 +30,9 @@ vi.mock('@/lib/auth/entitlements', () => ({
   resolveEffectiveUserEntitlements: async () => ({ values: { 'share.pin_link': false, 'publish.live': false } }),
 }));
 vi.mock('@/lib/subscriptions', () => ({ getActiveSubscriptionPlan: async () => null }));
-vi.mock('../src/app/app/dashboard', () => ({ Dashboard: () => null }));
-vi.mock('../src/app/app/extension-connection', () => ({ ExtensionConnection: () => null }));
-vi.mock('../src/app/app/app-shell', () => ({ AppShell: () => null }));
+vi.mock('../src/app/app/_components/dashboard/dashboard', () => ({ Dashboard: () => null }));
+vi.mock('../src/app/app/_components/dashboard/extension-connection', () => ({ ExtensionConnection: () => null }));
+vi.mock('../src/app/app/_components/shell/app-shell', () => ({ AppShell: () => null }));
 vi.mock('../src/app/app/meetings/meetings-list', () => ({ MeetingsList: () => null }));
 vi.mock('../src/app/app/meetings/[id]/meeting-detail', () => ({ MeetingDetail: () => null }));
 
