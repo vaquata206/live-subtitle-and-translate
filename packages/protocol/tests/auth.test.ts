@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AdminUserAccountErrorSchema,
+  AdminUserAccountStateRequestSchema,
+  AdminUserAccountStateResponseSchema,
+  AdminUserDetailResponseSchema,
+  AdminUserIdParamsSchema,
   AssignRoleSchema,
   CreateRoleSchema,
   ExtensionOAuthCompletionSchema,
@@ -14,6 +19,91 @@ import {
   PublicMeetingContentRequestSchema,
   UpdateRoleSchema,
 } from '../src/auth';
+
+describe('admin user account schemas', () => {
+  const detail = {
+    user: {
+      id: '00000000-0000-4000-8000-000000000001',
+      name: 'Synthetic account',
+      email: 'account@example.test',
+      role: {
+        id: '00000000-0000-4000-8000-000000000002',
+        key: 'admin',
+        name: 'Administrator',
+      },
+      plan: { code: 'free', name: 'Free' },
+      status: 'active',
+      createdAt: '2026-12-26T10:00:00.000Z',
+    },
+  };
+
+  it('validates account details with and without an active plan', () => {
+    expect(AdminUserDetailResponseSchema.safeParse(detail).success).toBe(true);
+    expect(
+      AdminUserDetailResponseSchema.safeParse({
+        user: { ...detail.user, name: null, plan: null, status: 'locked' },
+      }).success,
+    ).toBe(true);
+  });
+
+  it('rejects malformed or unknown detail fields', () => {
+    expect(
+      AdminUserDetailResponseSchema.safeParse({
+        user: { ...detail.user, status: 'pending' },
+      }).success,
+    ).toBe(false);
+    expect(
+      AdminUserDetailResponseSchema.safeParse({
+        user: { ...detail.user, plan: undefined },
+      }).success,
+    ).toBe(false);
+    expect(
+      AdminUserDetailResponseSchema.safeParse({
+        user: { ...detail.user, internalNotes: 'not part of the contract' },
+      }).success,
+    ).toBe(false);
+    expect(
+      AdminUserDetailResponseSchema.safeParse({
+        user: { ...detail.user, role: { ...detail.user.role, extra: true } },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates target IDs and supported state actions strictly', () => {
+    expect(AdminUserIdParamsSchema.safeParse({ id: detail.user.id }).success).toBe(true);
+    expect(AdminUserIdParamsSchema.safeParse({ id: 'admin' }).success).toBe(false);
+    expect(AdminUserIdParamsSchema.safeParse({ id: detail.user.id, extra: true }).success).toBe(false);
+    for (const action of ['lock', 'unlock', 'soft_delete']) {
+      expect(AdminUserAccountStateRequestSchema.safeParse({ action }).success).toBe(true);
+    }
+    expect(AdminUserAccountStateRequestSchema.safeParse({ action: 'restore' }).success).toBe(false);
+    expect(AdminUserAccountStateRequestSchema.safeParse({ action: 'lock', force: true }).success).toBe(false);
+  });
+
+  it('represents changed mutations and successful idempotent no-ops', () => {
+    expect(AdminUserAccountStateResponseSchema.safeParse({ ok: true, changed: true }).success).toBe(true);
+    expect(AdminUserAccountStateResponseSchema.safeParse({ ok: true, changed: false }).success).toBe(true);
+    expect(AdminUserAccountStateResponseSchema.safeParse({ ok: false, changed: false }).success).toBe(false);
+  });
+
+  it.each([
+    'invalid_input',
+    'unauthorized',
+    'permission_denied',
+    'self_action_denied',
+    'not_found',
+    'last_admin_required',
+    'account_deleted',
+    'account_unavailable',
+  ])('accepts the documented account error %s', (error) => {
+    expect(AdminUserAccountErrorSchema.safeParse({ error }).success).toBe(true);
+  });
+
+  it('rejects undocumented account error codes and extra fields', () => {
+    expect(AdminUserAccountErrorSchema.safeParse({ error: 'unknown' }).success).toBe(false);
+    expect(AdminUserAccountErrorSchema.safeParse({ error: 'account_deleted', message: 'detail' }).success).toBe(false);
+  });
+});
 
 describe('role administration schemas', () => {
   it('rejects client-selected PINs and removed recovery input', () => {
@@ -71,6 +161,10 @@ describe('role administration schemas', () => {
     expect(
       CreateRoleSchema.safeParse({ name: 'Điều phối', permissions: ['users.read', 'meetings.list.own'] }).success,
     ).toBe(true);
+  });
+
+  it('accepts the account-management permission from the shared catalog', () => {
+    expect(CreateRoleSchema.safeParse({ name: 'Quản lý tài khoản', permissions: ['user.manage'] }).success).toBe(true);
   });
 
   it('rejects unknown and duplicate permission keys', () => {

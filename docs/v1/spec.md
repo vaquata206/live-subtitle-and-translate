@@ -103,6 +103,12 @@ Protocol hiện tại là 4; server vẫn chấp nhận phiên bản 1–3 và b
 5. Role tùy chỉnh không tự động kế thừa quyền admin hoặc bypass entitlement.
 6. Giữ cột `users.role` enum hiện tại trong giai đoạn chuyển đổi. Backfill role mới, dual-read/write các role hệ thống, rồi chỉ xem xét xóa cột cũ sau đợt triển khai tương thích và phê duyệt riêng.
 
+### Hợp đồng API quản lý tài khoản
+
+`@lst/protocol` là nguồn schema dùng chung cho dữ liệu tài khoản quản trị; các request, response, params và lỗi có schema strict trong [`auth.ts`](../../packages/protocol/src/auth.ts). Đọc chi tiết cần `users.read`; lock/unlock/soft-delete cần `user.manage`. Chi tiết trả role `{ id, key, name }`, plan `{ code, name } | null` (null nghĩa là không có gói active), trạng thái `active | locked | deleted` và `createdAt` dạng ISO datetime.
+
+Mutation nhận action `lock`, `unlock` hoặc `soft_delete`, trả `{ ok: true, changed }`; lock trạng thái locked và unlock trạng thái active là no-op (`changed: false`). Mutation nhắm vào deleted trả `409 account_deleted`. Mã lỗi và HTTP mapping chuẩn (`invalid_input`, `unauthorized`, `permission_denied`, `self_action_denied`, `not_found`, `last_admin_required`, `account_deleted`, `account_unavailable`) được mô tả trong [quyền và role](./permissions.md#hợp-đồng-api-dùng-chung) và hợp đồng trạng thái ở [decisions.md](./decisions.md).
+
 ## Các quyết định đã chốt
 
 - Viewer công khai được nằm trong V1; mỗi cuộc họp dùng một mã truy cập riêng.
