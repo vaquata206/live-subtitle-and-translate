@@ -1,13 +1,9 @@
 import { asc, eq, schema } from '@lst/db';
 import { NextResponse } from 'next/server';
 import { hasPermission } from '@/lib/auth/authorization';
-import { requireAdminApiPermission } from '@/lib/auth/admin-api';
 import { withWebAuth } from '@/lib/auth/api-middleware';
 
-export const GET = withWebAuth(async (_request: Request, actor) => {
-  const auth = await requireAdminApiPermission(actor, 'users.read');
-  if ('response' in auth) return auth.response;
-
+export const GET = withWebAuth({ permission: 'users.read' }, async (_request, _actor, { admin: auth }) => {
   const rows = await auth.db
     .select({ id: schema.users.id, name: schema.users.name, roleName: schema.roles.name, roleId: schema.roles.id })
     .from(schema.users)

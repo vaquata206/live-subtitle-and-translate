@@ -2,17 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { count, eq, schema } from '@lst/db';
 import { permissionCatalog } from '@lst/db/permissions';
 import { CreateRoleSchema } from '@lst/protocol/auth';
-import { NextResponse, type NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
 import { canDelegatePermissions } from '@/lib/auth/authorization';
-import { requireAdminApiPermission } from '@/lib/auth/admin-api';
 import { withWebAuth } from '@/lib/auth/api-middleware';
 
 const { auditLogs, rolePermissions, roles, users } = schema;
 
-export const GET = withWebAuth(async (_request: Request, actor) => {
-  const auth = await requireAdminApiPermission(actor, 'roles.manage');
-  if ('response' in auth) return auth.response;
-
+export const GET = withWebAuth({ permission: 'roles.manage' }, async (_request, _actor, { admin: auth }) => {
   const roleRows = await auth.db.select().from(roles).orderBy(roles.isSystem, roles.name);
   const result = await Promise.all(
     roleRows.map(async (role) => {
@@ -35,31 +31,30 @@ export const GET = withWebAuth(async (_request: Request, actor) => {
   return NextResponse.json({ roles: result, permissionCatalog });
 });
 
-export const POST = withWebAuth(async (request: NextRequest, actor) => {
-  const auth = await requireAdminApiPermission(actor, 'roles.manage');
-  if ('response' in auth) return auth.response;
-  const parsed = CreateRoleSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
-  if (!canDelegatePermissions(auth.permissions, parsed.data.permissions)) {
-    return NextResponse.json({ error: 'permission_delegation_denied' }, { status: 403 });
-  }
-
-  const id = randomUUID();
-  const key = `custom_${id.replaceAll('-', '')}`;
-  await auth.db.transaction(async (tx) => {
-    await tx.insert(roles).values({ id, key, name: parsed.data.name, isSystem: false });
-    if (parsed.data.permissions.length) {
-      await tx
-        .insert(rolePermissions)
-        .values(parsed.data.permissions.map((permissionKey) => ({ roleId: id, permissionKey })));
+export const POST = withWebAuth(
+  { permission: 'roles.manage', body: CreateRoleSchema },
+  async (_request, _actor, { admin: auth, body }) => {
+    if (!canDelegatePermissions(auth.permissions, body.permissions)) {
+      return NextResponse.json({ error: 'permission_delegation_denied' }, { status: 403 });
     }
-    await tx.insert(auditLogs).values({
-      actorId: auth.actor.id,
-      action: 'role.created',
-      targetType: 'role',
-      targetId: id,
-      data: { permissionKeys: parsed.data.permissions },
+
+    const id = randomUUID();
+    const key = `custom_${id.replaceAll('-', '')}`;
+    await auth.db.transaction(async (tx) => {
+      await tx.insert(roles).values({ id, key, name: body.name, isSystem: false });
+      if (body.permissions.length) {
+        await tx
+          .insert(rolePermissions)
+          .values(body.permissions.map((permissionKey) => ({ roleId: id, permissionKey })));
+      }
+      await tx.insert(auditLogs).values({
+        actorId: auth.actor.id,
+        action: 'role.created',
+        targetType: 'role',
+        targetId: id,
+        data: { permissionKeys: body.permissions },
+      });
     });
-  });
-  return NextResponse.json({ id }, { status: 201 });
-});
+    return NextResponse.json({ id }, { status: 201 });
+  },
+);
