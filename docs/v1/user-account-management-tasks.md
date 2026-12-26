@@ -9,13 +9,14 @@ Trạng thái lúc lập kế hoạch: **chưa triển khai**.
 ## Phạm vi đã thống nhất
 
 - Chọn người dùng trong màn hình quản trị để xem tên, email, vai trò, gói cước, trạng thái và ngày tạo.
-- Thêm quyền quản lý tài khoản riêng; mặc định cấp cho quản trị viên và có thể cấp cho vai trò khác. Server kiểm tra quyền cho từng thao tác.
-- Chi tiết tài khoản dùng quyền `users.read` hiện có; khóa, mở khóa và xóa mềm dùng quyền quản lý tài khoản riêng.
+- Thêm permission `user.manage` riêng; role `admin` được cấp mặc định, role tùy chỉnh chỉ nhận khi được cấp tường minh. Server kiểm tra quyền cho từng thao tác.
+- `users.read` dùng để đọc chi tiết; `user.manage` chỉ cho đổi tên hiển thị, khóa/mở khóa và xóa mềm. Đổi role vẫn dùng `users.assign_role`; đổi email hoặc gói cước không thuộc phạm vi.
 - Có thể khóa và mở khóa tài khoản. Khi khóa, chặn đăng nhập và thu hồi phiên web/extension.
 - Xóa là **xóa mềm**: giữ dữ liệu, chặn đăng nhập, thu hồi phiên và ẩn tài khoản khỏi danh sách quản trị thông thường. Không có chức năng khôi phục từ giao diện trong phạm vi này.
 - Khóa tài khoản đã khóa hoặc mở khóa tài khoản đang hoạt động là no-op; tài khoản đã xóa mềm từ chối mọi chuyển trạng thái.
 - Không được tự khóa/xóa; không được khóa/xóa quản trị viên cuối cùng, kể cả khi có các thao tác quản trị đồng thời.
-- Việc khóa/xóa thu hồi phiên để từ chối các lần xác thực và kết nối mới. Publisher protocol 1–2 kiểm tra lại phiên trên kết nối đang mở; protocol 3 trở lên chỉ áp dụng việc thu hồi khi kết nối lại. Không coi thu hồi phiên là đã ngắt mọi publisher protocol 3 trở lên.
+- Đăng nhập Google của identity đã liên kết với tài khoản khóa/xóa mềm bị từ chối; không tạo user mới để né trạng thái xóa mềm. Mở khóa chỉ cho phép đăng nhập mới, không khôi phục phiên cũ.
+- Việc khóa/xóa thu hồi phiên web và extension trong cùng transaction với đổi trạng thái. Publisher protocol 1–2 kiểm tra lại phiên trên kết nối đang mở; protocol 3 trở lên chỉ áp dụng thu hồi khi kết nối lại. Không coi thu hồi phiên là đã ngắt mọi publisher protocol 3 trở lên.
 
 Chức năng hiện tại nằm tại `/app/admin/roles`, tab **Người dùng**. Danh sách hiện giới hạn 100 tài khoản và không trả email; thông tin chi tiết phải được phân quyền phía server, không mặc nhiên mở rộng dữ liệu trong danh sách.
 
@@ -24,10 +25,13 @@ Chức năng hiện tại nằm tại `/app/admin/roles`, tab **Người dùng**
 **Phụ thuộc:** không.
 
 - [ ] Định nghĩa các trạng thái hoạt động, khóa và xóa mềm; quy tắc chuyển trạng thái và phản hồi cho thao tác lặp hoặc không hợp lệ.
-- [ ] Xác định quyền đọc chi tiết, quyền quản lý tài khoản và cách hiển thị khi không có gói active/trialing; tái sử dụng quy tắc gói hiện có.
-- [ ] Thiết kế khóa transaction và thứ tự khóa thống nhất với thao tác gán vai trò để bảo vệ quản trị viên cuối cùng, bao gồm cả tài khoản quản trị đang bị khóa/xóa.
-- [ ] Xác định hợp đồng thu hồi phiên và kiểm tra publisher realtime đang kết nối; bảo đảm không cho đăng nhập lại bằng cùng danh tính sau khi xóa mềm.
-- [ ] Ghi rõ các quyết định chưa được xác nhận và hỏi người dùng trước khi thay đổi ngữ nghĩa xác thực, quyền hoặc dữ liệu ngoài phạm vi đã thống nhất.
+- [ ] Chốt ma trận trạng thái/lỗi: active và locked chuyển đổi được; lock locked hoặc unlock active là no-op thành công; deleted từ chối mọi mutation. Áp dụng mã lỗi ổn định cho input sai, thiếu quyền, target không tồn tại, self-action, admin cuối cùng và target đã xóa.
+- [ ] Dùng `users.read` cho đọc hồ sơ, `user.manage` cho tên hiển thị/lock/unlock/soft-delete; `users.assign_role` tiếp tục sở hữu thay đổi role. Không bao gồm email hoặc subscription.
+- [ ] Dùng transaction và thứ tự khóa thống nhất với role assignment: khóa các system admin theo ID ổn định rồi target user; tính lại admin active sau khi khóa. Session issuance/revocation phải khóa user trước session rows, kiểm tra trạng thái trong transaction và revoke web/extension cùng với đổi trạng thái.
+- [ ] Bảo đảm last-active-admin guard đọc effective role theo cả hai chế độ `AUTH_ROLE_ID_READ_ENABLED`; mode `role_id` fail closed nếu mapping thiếu/sai, không fallback sang enum. Chỉ system role `admin` được tính là admin cuối cùng.
+- [ ] Xác định Google linked identity bị chặn sau khi resolve user; soft delete giữ liên kết để email/identity không tạo tài khoản thay thế. Mở khóa không phục hồi session cũ.
+- [ ] Ghi rõ protocol 1–2 recheck phiên trên kết nối publisher đang mở và protocol 3+ áp dụng thu hồi khi reconnect; chốt thứ tự deploy additive và rollback không bỏ trạng thái khóa/xóa hoặc dấu revoked.
+- [ ] Yêu cầu phê duyệt trước mọi ngữ nghĩa auth/permission/data mới ngoài hợp đồng đã được duyệt ở issue #3.
 
 **Hoàn tất khi:** có mô hình trạng thái, điều kiện từ chối, hợp đồng phiên và danh sách đường dẫn xác thực cần kiểm tra làm cơ sở cho các task sau.
 

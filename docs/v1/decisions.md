@@ -287,3 +287,61 @@ trên PostgreSQL thật. Không hỗ trợ publisher token một giờ cũ.
 - Nếu cuộc họp đã kết thúc nhưng không có `ended_at` hợp lệ, không trả nội dung. Metadata vẫn theo permission riêng.
 - Viewer công khai cần PIN riêng, `publish.live` và `share.pin_link`, nhưng chỉ được đọc khi meeting live; viewer không được xem lại nội dung sau khi meeting ended. Admin bỏ qua retention trong trang riêng nhưng chỉ đọc nội dung meeting của chính mình.
 - Các quy tắc này chỉ chặn quyền đọc, không xóa dữ liệu. Role tùy chỉnh không được bypass entitlement.
+
+## Trạng thái tài khoản và thu hồi phiên — hợp đồng issue #3
+
+Hợp đồng này là cơ sở cho các PR schema, API, authentication và test tiếp theo; đây không phải thay đổi runtime. Permission `user.manage` đã được duyệt cho tên hiển thị, khóa/mở khóa và xóa mềm. `users.read` vẫn là quyền đọc hồ sơ, `users.assign_role` vẫn là quyền đổi role. Không đổi email hoặc subscription trong phạm vi này.
+
+### Trạng thái, chuyển trạng thái và lỗi
+
+| Trạng thái hiện tại    | Thao tác                    | Kết quả                                                                                                                                                     |
+| ---------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `active`               | Khóa                        | Chuyển sang `locked`; thu hồi phiên web và extension trong cùng transaction.                                                                                |
+| `locked`               | Khóa                        | No-op thành công; không tạo lần thu hồi mới.                                                                                                                |
+| `locked`               | Mở khóa                     | Chuyển sang `active`; chỉ cho phép đăng nhập mới, không khôi phục session đã thu hồi.                                                                       |
+| `active`               | Mở khóa                     | No-op thành công.                                                                                                                                           |
+| `active` hoặc `locked` | Xóa                         | Chuyển sang `deleted` (soft delete); giữ user, identity liên kết và dữ liệu cuộc họp, thu hồi phiên trong cùng transaction, ẩn khỏi danh sách thông thường. |
+| `deleted`              | Bất kỳ mutation quản lý nào | Từ chối; V1 không có luồng khôi phục hoặc chuyển trạng thái khỏi `deleted`.                                                                                 |
+
+`active` cho phép đăng nhập; `locked` và `deleted` không cho phép đăng nhập, cấp phiên hoặc xác thực phiên hiện có. Tài khoản `locked` còn hiện trong công cụ quản trị cho actor có quyền; `deleted` bị ẩn khỏi danh sách thông thường. Soft delete không xóa nội dung hoặc dữ liệu liên quan.
+
+Các API quản trị yêu cầu actor đã xác thực và `user.manage`; việc đọc hồ sơ vẫn cần `users.read`. Từ chối thao tác khóa/xóa chính actor. Không khóa hoặc soft-delete system admin cuối cùng đang active. Bảo vệ admin cuối cùng dựa trên effective system role `admin` và số tài khoản active sau mutation; role tùy chỉnh có `roles.manage` không được tính thay thế system admin. Từ chối mutation trên tài khoản đã xóa, kể cả đổi tên hiển thị.
+
+| Điều kiện                                                      | Phản hồi hợp đồng                                       |
+| -------------------------------------------------------------- | ------------------------------------------------------- |
+| Input sai                                                      | `400 invalid_input`                                     |
+| Chưa xác thực / thiếu permission                               | `401 unauthorized` / `403 permission_denied`            |
+| Tự khóa hoặc tự xóa                                            | `403 self_action_denied`                                |
+| Không tìm thấy target                                          | `404 not_found`                                         |
+| Mutation làm mất system admin active cuối cùng                 | `409 last_admin_required`                               |
+| Mutation nhắm vào tài khoản `deleted`                          | `409 account_deleted`                                   |
+| Đăng nhập hoặc xác thực phiên của tài khoản `locked`/`deleted` | `403 account_unavailable` (cùng lỗi cho hai trạng thái) |
+
+Lặp lock trên `locked` và unlock trên `active` trả thành công no-op (`200`, `ok: true`, `changed: false`). Mutation thành công trả `changed: true`. Lặp soft-delete không phải no-op: tài khoản đã `deleted` trả `409 account_deleted`. Từ chối không để lại thay đổi trạng thái, session hoặc audit một phần.
+
+### Role và thứ tự khóa đồng thời
+
+Guard admin cuối cùng phải dùng cùng effective-role source với request đang chạy:
+
+- Khi `AUTH_ROLE_ID_READ_ENABLED` tắt, đọc role từ `users.role`.
+- Khi bật, resolve `roles.key` qua `users.role_id`; thiếu role ID hoặc mapping không hợp lệ là deny, không fallback sang enum. Duy trì dual-write và consistency gate hiện có để system admin vẫn chiếu đúng thành enum `admin`.
+
+Các thao tác đổi role, khóa/xóa tài khoản và cấp/thu hồi session phải tuần tự hóa theo thứ tự khóa tương thích: thao tác cần bảo vệ admin cuối cùng khóa các hàng system-admin theo `users.id` tăng dần trước, rồi khóa hàng target user; xử lý session sau hàng user. Session issuance khóa hàng user trước khi kiểm tra trạng thái và tạo session. Session revocation cho thao tác account khóa hàng user trước rồi revoke theo thứ tự bảng ổn định: `web_sessions`, `device_tokens`, `device_refresh_tokens`, mỗi bảng theo khóa chính tăng dần. Không lấy khóa session trước rồi mới chờ khóa user.
+
+Trong transaction mutation, đọc lại trạng thái và effective role sau khi đã có khóa; tính guard admin active từ dữ liệu đó, cập nhật trạng thái/role, thu hồi tất cả session web và extension, rồi ghi audit ID/action. Chỉ commit khi mọi bước thành công; bất kỳ lỗi nào cũng rollback cả state, revoke và audit. Session issuance thực hiện cùng kiểm tra trạng thái trong transaction nắm khóa user để không cấp token đua với lock/delete. Role assignment dùng cùng thứ tự khóa admin rồi target; hai chế độ đọc role không được làm đổi tập admin được bảo vệ hoặc thứ tự khóa.
+
+### Google identity, session và publisher
+
+- OAuth web và extension phải resolve cả Google account đã liên kết lẫn user theo email trước khi cấp phiên, sau đó kiểm tra trạng thái account. Identity liên kết với `locked`/`deleted` bị từ chối; giữ liên kết của soft-deleted user để callback không tạo user thay thế cho cùng identity/email. Không tiết lộ email hoặc phân biệt locked/deleted trong lỗi đăng nhập.
+- Khi lock hoặc soft-delete, revoke mọi `web_sessions`, `device_tokens` và `device_refresh_tokens` của user trong transaction với state update. Web cookie hoặc extension bearer token cũ không còn xác thực được; lỗi kiểm tra trạng thái/phiên phải fail closed. Không log token hoặc thông tin đăng nhập.
+- Unlock chỉ cho phép một lần đăng nhập mới tạo session mới. Không bỏ `revokedAt`, không tái sử dụng refresh token cũ và không tự đăng nhập lại.
+- Publisher protocol 1–2 tiếp tục recheck session khi kết nối đang mở; khi account bị lock/delete, lần kiểm tra tiếp theo thất bại và socket bị đóng. Publisher protocol 3 trở lên không recheck session trên socket đã mở: revoke chỉ có hiệu lực với publisher khi reconnect. Không mô tả revoke là đóng tức thời mọi socket protocol 3+; các giới hạn protocol/version hiện có vẫn được giữ.
+
+### Thứ tự triển khai và rollback
+
+1. Sao lưu và áp migration additive; user cũ được backfill sang `active`, không xóa/đổi dữ liệu hiện có. Seed catalog/permission `user.manage` và cấp cho system admin; role tùy chỉnh không tự nhận quyền.
+2. Triển khai đầy đủ enforcement ở web, Google callback, session issuance/revocation và realtime trước khi cho phép thao tác quản lý. Các instance cũ không kiểm tra trạng thái không được tiếp tục cấp phiên hoặc phục vụ auth.
+3. Chạy kiểm thử state/error, last-admin concurrency trong cả hai role-read mode, Google linked identity, session web/extension và giới hạn publisher protocol; chỉ sau đó bật API/UI cho actor có `user.manage`.
+4. Theo dõi lỗi xác thực/revoke và giữ protocol `MIN_SUPPORTED_PROTOCOL` tương thích như hợp đồng chung.
+
+Rollback phải giữ schema additive, trạng thái `locked`/`deleted`, mapping permission và dấu revoke. Chỉ quay về phiên bản vẫn kiểm tra account state ở mọi đường đăng nhập, cấp phiên và auth; nếu không có bản tương thích, tắt các endpoint/luồng cấp phiên thay vì chạy code cũ không có guard. Không chạy down migration để xóa state, không tự mở khóa hoặc phục hồi session đã revoke. Khôi phục dữ liệu từ backup cần quy trình riêng có đối soát các thay đổi sau backup; không dùng rollback ứng dụng để xóa trạng thái chặn.

@@ -31,6 +31,8 @@ Các permission cần được giữ trong code catalog (không nhận key tùy 
 
 ## Ma trận role × quyền
 
+Ma trận này mô tả quyền đã triển khai trong catalog/seed hiện hành và được kiểm thử đối chiếu với code/DB. Quyền quản lý tài khoản đã duyệt nhưng chưa triển khai được ghi riêng bên dưới.
+
 | Permission/capability                              | `user` mặc định                                       | `admin` hệ thống                                         | Role tùy chỉnh                   |
 | -------------------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------- | -------------------------------- |
 | `dashboard.usage.read.own`                         | Có                                                    | Có                                                       | Chỉ khi được gán                 |
@@ -45,6 +47,15 @@ Các permission cần được giữ trong code catalog (không nhận key tùy 
 | Xóa role hệ thống `user/admin`                     | Không                                                 | Không                                                    | Không                            |
 
 Role `user` bắt đầu với quyền đọc Dashboard/cuộc họp của mình; admin có thể thay đổi permission của role này. Role `admin` có mọi quyền quản trị và entitlement sản phẩm, không được sửa/xóa. Entitlement bypass không mở rộng quyền đọc dữ liệu: admin chỉ đọc nội dung meeting của chính mình.
+
+## Quản lý tài khoản — hợp đồng đã duyệt, chưa triển khai
+
+Issue #3 chỉ chốt hợp đồng. `user.manage` chưa có trong catalog/seed hiện hành và chưa được cấp cho role nào ở runtime. PR schema/quyền tiếp theo phải cập nhật catalog, version, migration/seed, danh mục và ma trận quyền đồng bộ trước khi triển khai các API liên quan.
+
+- `users.read` cho phép đọc danh sách/hồ sơ theo allowlist; quyền này không cho phép sửa tài khoản.
+- Theo hợp đồng đã duyệt, `user.manage` là quyền riêng để đổi tên hiển thị, khóa/mở khóa và xóa mềm tài khoản. Khi triển khai, role `admin` sẽ được cấp quyền này; role tùy chỉnh chỉ có quyền nếu được cấp tường minh theo quy tắc delegation. Role `user` không có quyền này mặc định.
+- `user.manage` không bao gồm `users.read`, `users.assign_role`, đổi email, đổi role hoặc thay đổi subscription/gói cước. Mỗi API kiểm tra permission phù hợp ở server; ẩn nút trên client không phải kiểm soát truy cập.
+- Xóa mềm giữ nguyên user và dữ liệu liên quan, chặn đăng nhập và không có luồng khôi phục trong V1. Các thao tác quản lý trên tài khoản đã xóa mềm bị từ chối.
 
 ## Quy tắc gán và sửa role
 
