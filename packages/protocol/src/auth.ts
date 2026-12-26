@@ -169,34 +169,6 @@ export const PublicViewerGrantQuerySchema = z.object({
 export const AssignRoleSchema = z.object({ roleId: z.uuid() });
 export const AdminUserIdParamsSchema = z.object({ id: z.uuid() }).strict();
 
-export const AdminUserDetailResponseSchema = z
-  .object({
-    user: z
-      .object({
-        id: z.uuid(),
-        name: z.string().nullable(),
-        email: z.email(),
-        role: z
-          .object({
-            id: z.uuid(),
-            key: z.string().min(1),
-            name: z.string().min(1),
-          })
-          .strict(),
-        plan: z
-          .object({
-            code: z.string().min(1),
-            name: z.string().min(1),
-          })
-          .strict()
-          .nullable(),
-        status: z.enum(['active', 'locked', 'deleted']),
-        createdAt: z.iso.datetime(),
-      })
-      .strict(),
-  })
-  .strict();
-
 export const AdminUserAccountStateRequestSchema = z
   .object({
     action: z.enum(['lock', 'unlock', 'soft_delete']),
@@ -226,10 +198,61 @@ export const AdminUserAccountErrorSchema = z
   .strict();
 
 export type AdminUserIdParams = z.infer<typeof AdminUserIdParamsSchema>;
-export type AdminUserDetailResponse = z.infer<typeof AdminUserDetailResponseSchema>;
 export type AdminUserAccountStateRequest = z.infer<typeof AdminUserAccountStateRequestSchema>;
 export type AdminUserAccountStateResponse = z.infer<typeof AdminUserAccountStateResponseSchema>;
 export type AdminUserAccountError = z.infer<typeof AdminUserAccountErrorSchema>;
+
+export const ADMIN_USERS_PAGE_SIZE = 25;
+export const ADMIN_USERS_MAX_PAGE_SIZE = 100;
+
+export const AdminUsersQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(ADMIN_USERS_MAX_PAGE_SIZE).default(ADMIN_USERS_PAGE_SIZE),
+    offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+  })
+  .strict();
+
+export const AdminUsersSearchSchema = AdminUsersQuerySchema.extend({
+  search: z.string().trim().max(254).default(''),
+});
+
+export const AdminUserSummarySchema = z
+  .object({
+    id: z.uuid(),
+    name: z.string(),
+    email: z.email(),
+    roleId: z.uuid().nullable(),
+    roleName: z.string().nullable(),
+    isCurrentUser: z.boolean(),
+  })
+  .strict();
+
+export const AdminUsersResponseSchema = z
+  .object({
+    users: z.array(AdminUserSummarySchema),
+    totalCount: z.number().int().nonnegative(),
+    canAssignRole: z.boolean(),
+  })
+  .strict();
+
+export const UserIdParamsSchema = z.object({ id: z.uuid() });
+
+export const AdminUserDetailSchema = z
+  .object({
+    name: z.string().nullable(),
+    email: z.email(),
+    role: z.string().min(1),
+    plan: z.string().min(1).nullable(),
+    status: z.enum(['active', 'locked', 'deleted']),
+    createdAt: z.iso.datetime(),
+  })
+  .strict();
+
+export const AdminUserDetailResponseSchema = z.object({ user: AdminUserDetailSchema }).strict();
+
+export type AdminUsersResponse = z.infer<typeof AdminUsersResponseSchema>;
+export type AdminUsersSearch = z.infer<typeof AdminUsersSearchSchema>;
+export type AdminUserDetailResponse = z.infer<typeof AdminUserDetailResponseSchema>;
 
 export const MeetingMetadataQuerySchema = z.object({
   status: z.enum(['live', 'ended']).optional(),

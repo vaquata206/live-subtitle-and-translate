@@ -26,7 +26,8 @@ vi.mock('../src/lib/subscriptions', () => ({
 }));
 
 import { withExtensionAuth, withWebAuth } from '../src/lib/auth/api-middleware';
-import { GET as getAdminUsers } from '../src/app/api/admin/users/route';
+import { GET as getAdminUsers, POST as searchAdminUsers } from '../src/app/api/admin/users/route';
+import { GET as getAdminUser } from '../src/app/api/admin/users/[id]/route';
 import { GET as getMeeting } from '../src/app/api/meetings/[id]/route';
 import { GET as getExtensionAccount } from '../src/app/api/auth/extension/account/route';
 
@@ -49,6 +50,11 @@ describe('API authentication middleware', () => {
     expect(response.status).toBe(401);
     expect(handler).not.toHaveBeenCalled();
     expect((await getAdminUsers(request())).status).toBe(401);
+    expect((await searchAdminUsers(request())).status).toBe(401);
+    expect(
+      (await getAdminUser(request(), { params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000001' }) }))
+        .status,
+    ).toBe(401);
     expect((await getMeeting(request(), { params: Promise.resolve({ id: 'meeting-id' }) })).status).toBe(401);
     expect(mocks.getUserPermissions).not.toHaveBeenCalled();
   });

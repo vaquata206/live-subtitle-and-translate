@@ -103,11 +103,17 @@ Protocol hiện tại là 4; server vẫn chấp nhận phiên bản 1–3 và b
 5. Role tùy chỉnh không tự động kế thừa quyền admin hoặc bypass entitlement.
 6. Giữ cột `users.role` enum hiện tại trong giai đoạn chuyển đổi. Backfill role mới, dual-read/write các role hệ thống, rồi chỉ xem xét xóa cột cũ sau đợt triển khai tương thích và phê duyệt riêng.
 
-### Hợp đồng API quản lý tài khoản
+### API quản trị danh sách và chi tiết tài khoản
 
-`@lst/protocol` là nguồn schema dùng chung cho dữ liệu tài khoản quản trị; các request, response, params và lỗi có schema strict trong [`auth.ts`](../../packages/protocol/src/auth.ts). Đọc chi tiết cần `users.read`; lock/unlock/soft-delete cần `user.manage`. Chi tiết trả role `{ id, key, name }`, plan `{ code, name } | null` (null nghĩa là không có gói active), trạng thái `active | locked | deleted` và `createdAt` dạng ISO datetime.
-
-Mutation nhận action `lock`, `unlock` hoặc `soft_delete`, trả `{ ok: true, changed }`; lock trạng thái locked và unlock trạng thái active là no-op (`changed: false`). Mutation nhắm vào deleted trả `409 account_deleted`. Mã lỗi và HTTP mapping chuẩn (`invalid_input`, `unauthorized`, `permission_denied`, `self_action_denied`, `not_found`, `last_admin_required`, `account_deleted`, `account_unavailable`) được mô tả trong [quyền và role](./permissions.md#hợp-đồng-api-dùng-chung) và hợp đồng trạng thái ở [decisions.md](./decisions.md).
+- `GET /api/admin/users`, `POST /api/admin/users` và `GET /api/admin/users/{id}` yêu cầu actor đã xác thực và permission `users.read`; thiếu đăng nhập trả `401`, thiếu quyền trả `403`.
+- `PATCH /api/admin/users/{id}` yêu cầu actor đã xác thực và permission `user.manage`. Body strict theo `AdminUserAccountStateRequestSchema` với `action` là `lock`, `unlock` hoặc `soft_delete`; thành công trả `AdminUserAccountStateResponseSchema` (`ok: true`, `changed`). Khóa tài khoản đã khóa và mở khóa tài khoản đang active là no-op (`changed: false`); thao tác trên tài khoản đã xóa mềm trả `409 account_deleted`.
+- Mutation từ chối tự khóa/tự xóa mềm (`403 self_action_denied`), target không tồn tại (`404 not_found`), thiếu permission (`403 permission_denied`), input sai (`400 invalid_input`) và thao tác làm mất system admin active cuối cùng (`409 last_admin_required`). Lock/soft-delete cập nhật trạng thái, thu hồi web và extension sessions, đồng thời ghi audit IDs/action/metadata an toàn trong cùng transaction. Unlock không khôi phục session đã thu hồi.
+- Account-state mutation và gán role tuần tự hóa theo thứ tự: khóa system-admin user rows theo ID tăng dần, khóa target user, rồi xử lý session rows theo thứ tự `web_sessions`, `device_tokens`, `device_refresh_tokens` và ID tăng dần. Khi `AUTH_ROLE_ID_READ_ENABLED=true`, role hiệu lực lấy từ `users.role_id`/`roles.key`; mapping thiếu hoặc không hợp lệ phải fail closed, không fallback sang `users.role`.
+- Danh sách nhận `limit` (mặc định `25`, tối đa `100`) và `offset` (mặc định `0`). Phản hồi gồm `users`, `totalCount` và `canAssignRole`; mỗi user có email nhưng không có các trường chỉ dành cho chi tiết. Danh sách được sắp theo ngày tạo rồi ID; response không được cache.
+- `POST /api/admin/users` nhận thêm `search` trong JSON body (tối đa 254 ký tự), tìm không phân biệt hoa thường theo tên, email hoặc tên role trên toàn bộ tài khoản chưa xóa mềm. `totalCount` tính số kết quả sau lọc; `offset` và `limit` áp dụng sau lọc. Không đưa email hoặc nội dung tìm kiếm vào URL hay log; lỗi truy vấn trả `500 internal_error` và chỉ log actor ID.
+- Danh sách quản trị thông thường không chứa tài khoản có trạng thái `deleted`; trạng thái `locked` vẫn được liệt kê.
+- Chi tiết tra cứu theo ID vẫn trả trạng thái `deleted` để quản trị viên có thể nhận biết tài khoản đã xóa mềm. Response chỉ gồm `name`, `email`, `role`, `plan`, `status` và `createdAt`. `plan` là `null` nếu tài khoản không có subscription trạng thái `active` hoặc `trialing`; không tìm thấy ID trả `404`, input không hợp lệ trả `400`.
+- Số người dùng được gán cho từng role cũng loại trừ tài khoản đã xóa mềm, để khớp với danh sách quản trị thông thường. Tài khoản đã xóa vẫn giữ quan hệ role trong DB để bảo toàn dữ liệu và ràng buộc tham chiếu.
 
 ## Các quyết định đã chốt
 

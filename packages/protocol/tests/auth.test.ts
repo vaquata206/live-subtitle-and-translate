@@ -3,9 +3,12 @@ import {
   AdminUserAccountErrorSchema,
   AdminUserAccountStateRequestSchema,
   AdminUserAccountStateResponseSchema,
-  AdminUserDetailResponseSchema,
   AdminUserIdParamsSchema,
   AssignRoleSchema,
+  AdminUserDetailResponseSchema,
+  AdminUsersQuerySchema,
+  AdminUsersResponseSchema,
+  AdminUsersSearchSchema,
   CreateRoleSchema,
   ExtensionOAuthCompletionSchema,
   ExtensionShareRequestSchema,
@@ -21,58 +24,19 @@ import {
 } from '../src/auth';
 
 describe('admin user account schemas', () => {
-  const detail = {
-    user: {
-      id: '00000000-0000-4000-8000-000000000001',
-      name: 'Synthetic account',
-      email: 'account@example.test',
-      role: {
-        id: '00000000-0000-4000-8000-000000000002',
-        key: 'admin',
-        name: 'Administrator',
-      },
-      plan: { code: 'free', name: 'Free' },
-      status: 'active',
-      createdAt: '2026-12-26T10:00:00.000Z',
-    },
-  };
-
-  it('validates account details with and without an active plan', () => {
-    expect(AdminUserDetailResponseSchema.safeParse(detail).success).toBe(true);
-    expect(
-      AdminUserDetailResponseSchema.safeParse({
-        user: { ...detail.user, name: null, plan: null, status: 'locked' },
-      }).success,
-    ).toBe(true);
-  });
-
-  it('rejects malformed or unknown detail fields', () => {
-    expect(
-      AdminUserDetailResponseSchema.safeParse({
-        user: { ...detail.user, status: 'pending' },
-      }).success,
-    ).toBe(false);
-    expect(
-      AdminUserDetailResponseSchema.safeParse({
-        user: { ...detail.user, plan: undefined },
-      }).success,
-    ).toBe(false);
-    expect(
-      AdminUserDetailResponseSchema.safeParse({
-        user: { ...detail.user, internalNotes: 'not part of the contract' },
-      }).success,
-    ).toBe(false);
-    expect(
-      AdminUserDetailResponseSchema.safeParse({
-        user: { ...detail.user, role: { ...detail.user.role, extra: true } },
-      }).success,
-    ).toBe(false);
-  });
-
+  /**
+   * Purpose: verify the strict target-ID and state-action request contracts.
+   * Inputs: none; uses fixed synthetic IDs and the supported action set.
+   * Output: resolves after asserting valid values pass and malformed/extra values fail.
+   * Errors: assertion failures indicate an invalid API request could cross the trust boundary.
+   * Side effects: none; only evaluates Zod schemas.
+   * Constraints: action values must remain lock, unlock, or soft_delete.
+   */
   it('validates target IDs and supported state actions strictly', () => {
-    expect(AdminUserIdParamsSchema.safeParse({ id: detail.user.id }).success).toBe(true);
+    const userId = '00000000-0000-4000-8000-000000000001';
+    expect(AdminUserIdParamsSchema.safeParse({ id: userId }).success).toBe(true);
     expect(AdminUserIdParamsSchema.safeParse({ id: 'admin' }).success).toBe(false);
-    expect(AdminUserIdParamsSchema.safeParse({ id: detail.user.id, extra: true }).success).toBe(false);
+    expect(AdminUserIdParamsSchema.safeParse({ id: userId, extra: true }).success).toBe(false);
     for (const action of ['lock', 'unlock', 'soft_delete']) {
       expect(AdminUserAccountStateRequestSchema.safeParse({ action }).success).toBe(true);
     }
@@ -177,6 +141,52 @@ describe('role administration schemas', () => {
   it('requires UUIDs at role assignment boundaries', () => {
     expect(AssignRoleSchema.safeParse({ roleId: '00000000-0000-4000-8000-000000000001' }).success).toBe(true);
     expect(AssignRoleSchema.safeParse({ roleId: 'admin' }).success).toBe(false);
+  });
+
+  it('applies bounded defaults to account-list pagination', () => {
+    expect(AdminUsersQuerySchema.parse({})).toEqual({ limit: 25, offset: 0 });
+    expect(AdminUsersQuerySchema.parse({ limit: '100', offset: '25' })).toEqual({ limit: 100, offset: 25 });
+    expect(AdminUsersQuerySchema.safeParse({ limit: '101', offset: '0' }).success).toBe(false);
+    expect(AdminUsersQuerySchema.safeParse({ limit: '25', offset: '-1' }).success).toBe(false);
+    expect(AdminUsersQuerySchema.safeParse({ limit: '25', offset: '0', includeDeleted: 'true' }).success).toBe(false);
+    expect(AdminUsersSearchSchema.parse({ search: '  synthetic  ' })).toEqual({
+      limit: 25,
+      offset: 0,
+      search: 'synthetic',
+    });
+    expect(AdminUsersSearchSchema.safeParse({ search: 'x'.repeat(255) }).success).toBe(false);
+  });
+
+  it('keeps account detail fields explicit and allows a missing active plan', () => {
+    const user = {
+      name: null,
+      email: 'synthetic@example.test',
+      role: 'Quản trị viên',
+      plan: null,
+      status: 'active',
+      createdAt: '2026-12-26T00:00:00.000Z',
+    };
+
+    expect(AdminUserDetailResponseSchema.safeParse({ user }).success).toBe(true);
+    expect(AdminUserDetailResponseSchema.safeParse({ user: { ...user, email: 'invalid' } }).success).toBe(false);
+    expect(AdminUserDetailResponseSchema.safeParse({ user: { ...user, token: 'secret' } }).success).toBe(false);
+    expect(
+      AdminUsersResponseSchema.safeParse({
+        users: [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            name: 'Synthetic',
+            email: 'synthetic@example.test',
+            roleId: null,
+            roleName: null,
+            isCurrentUser: false,
+          },
+        ],
+        totalCount: 1,
+        canAssignRole: false,
+        email: 'synthetic@example.test',
+      }).success,
+    ).toBe(false);
   });
 });
 

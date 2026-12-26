@@ -14,6 +14,7 @@ type WebSchema<T = unknown> = {
 type WebCheck = 'permission' | 'params' | 'query' | 'body';
 type WebAuthOptions = {
   permission?: PermissionKey;
+  permissionDeniedError?: 'permission_denied';
   params?: WebSchema;
   query?: WebSchema;
   body?: WebSchema;
@@ -41,6 +42,15 @@ export function withWebAuth<R extends Request, O extends WebAuthOptions>(
   options: O,
   handler: (request: R, actor: CurrentUser, input: WebAuthInput<O>) => Promise<Response>,
 ): (request: R, context?: WebRouteContext) => Promise<Response>;
+/**
+ * Purpose: wrap a web API handler with authentication and optional permission/input validation.
+ * Inputs: handler and route context, plus either legacy callback form or configured auth options.
+ * Output: a route function that returns the handler response or a middleware-generated error response.
+ * Errors: unauthorized, forbidden or a configured permission error, invalid_input, or handler errors.
+ * Side effects: may read the authenticated user and configured request inputs.
+ * Constraints: configured checks run in the declared order; permission denial keeps the shared response
+ *   unless permissionDeniedError requests a route contract-specific error code.
+ */
 export function withWebAuth<R extends Request, C, O extends WebAuthOptions>(
   optionsOrHandler: O | WebHandler<R, C>,
   configuredHandler?: (request: R, actor: CurrentUser, input: WebAuthInput<O>) => Promise<Response>,
@@ -59,7 +69,15 @@ export function withWebAuth<R extends Request, C, O extends WebAuthOptions>(
     for (const check of checks) {
       if (check === 'permission' && optionsOrHandler.permission) {
         const admin = await requireAdminApiPermission(actor, optionsOrHandler.permission);
-        if ('response' in admin) return admin.response;
+        if ('response' in admin) {
+          if (optionsOrHandler.permissionDeniedError) {
+            return NextResponse.json(
+              { error: optionsOrHandler.permissionDeniedError },
+              { status: admin.response.status },
+            );
+          }
+          return admin.response;
+        }
         input.admin = admin;
       } else if (check === 'params' && optionsOrHandler.params) {
         const parsed = optionsOrHandler.params.safeParse(await routeContext?.params);

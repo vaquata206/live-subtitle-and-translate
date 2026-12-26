@@ -1,6 +1,11 @@
-import { count, eq, schema, sql } from '@lst/db';
+import { eq, schema } from '@lst/db';
 import { AssignRoleSchema, RoleIdParamsSchema } from '@lst/protocol/auth';
 import { NextResponse } from 'next/server';
+import {
+  countActiveSystemAdmins,
+  getEffectiveUserRoleKey,
+  lockSystemAdminUsers,
+} from '../../../../../../lib/auth/account-management';
 import {
   canAssignRolePermissions,
   legacyRoleForRoleKey,
@@ -10,6 +15,14 @@ import { withWebAuth } from '../../../../../../lib/auth/api-middleware';
 
 const { auditLogs, permissions, rolePermissions, roles, users } = schema;
 
+/**
+ * Purpose: assign a user's role without bypassing permission delegation or the final-admin invariant.
+ * Inputs: authenticated actor, validated user-ID route parameter, and validated role-ID request body.
+ * Output: JSON success or a specific not-found, deletion, delegation, admin-role, or last-admin error.
+ * Errors: database errors propagate and roll back role and audit changes.
+ * Side effects: on success, dual-writes the legacy/effective role columns and inserts an audit row.
+ * Constraints: rejects self-assignment and deleted targets; locks system admins before the target user.
+ */
 export const PATCH = withWebAuth(
   {
     permission: 'users.assign_role',
@@ -21,16 +34,26 @@ export const PATCH = withWebAuth(
     const targetId = params.id;
     if (targetId === auth.actor.id) return NextResponse.json({ error: 'self_role_assignment_denied' }, { status: 403 });
 
+    /**
+     * Purpose: serialize the role change against account-state mutations and validate delegation in-transaction.
+     * Inputs: the transaction supplied by Drizzle.
+     * Output: a result tag used to select the endpoint's HTTP response.
+     * Errors: database errors propagate; business denials return tags without committing mutations.
+     * Side effects: only the assigned result updates user role columns and inserts an audit row.
+     * Constraints: the effective role source follows AUTH_ROLE_ID_READ_ENABLED and deleted users stay immutable.
+     */
     const result = await auth.db.transaction(async (tx) => {
-      // Lock admins in one consistent order before reading the target, serializing demotions.
-      await tx.execute(sql`SELECT id FROM users WHERE role = 'admin' ORDER BY id FOR UPDATE`);
+      // Acquire locks in the same order as account-state mutations before reading the target row.
+      await lockSystemAdminUsers(tx);
       const [target] = await tx
-        .select({ id: users.id, role: users.role, roleId: users.roleId })
+        .select({ id: users.id, role: users.role, roleId: users.roleId, accountStatus: users.accountStatus })
         .from(users)
         .where(eq(users.id, targetId))
         .limit(1)
         .for('update');
       if (!target) return 'user_missing' as const;
+      // A soft-deleted account must remain unchanged, including its role and audit history.
+      if (target.accountStatus === 'deleted') return 'account_deleted' as const;
 
       const [role] = await tx
         .select({ id: roles.id, key: roles.key })
@@ -40,6 +63,7 @@ export const PATCH = withWebAuth(
       if (!role) return 'role_missing' as const;
       let actorRoleKey: string | null = auth.actor.role;
       if (process.env.AUTH_ROLE_ID_READ_ENABLED === 'true') {
+        // In role-ID mode, fail closed when the actor's current role mapping cannot be resolved.
         const [actorAccount] = await tx
           .select({ roleId: users.roleId })
           .from(users)
@@ -62,15 +86,24 @@ export const PATCH = withWebAuth(
         .where(eq(rolePermissions.roleId, role.id));
       const requested =
         role.key === 'admin' ? ['roles.manage', 'users.assign_role', 'users.read'] : assignedRows.map((row) => row.key);
+      // Actors may assign only permission sets already contained in their own effective permissions.
       if (!canAssignRolePermissions(auth.permissions, requested)) return 'delegation_denied' as const;
 
       const oldRoleId = target.roleId;
       const legacyRole = legacyRoleForRoleKey(role.key);
-      if (target.role === 'admin' && legacyRole !== 'admin') {
-        const [{ adminCount }] = await tx.select({ adminCount: count() }).from(users).where(eq(users.role, 'admin'));
-        if (wouldRemoveLastAdmin(target.role, legacyRole, adminCount)) return 'last_admin' as const;
+      const currentRoleKey = await getEffectiveUserRoleKey(tx, target);
+      if (!currentRoleKey) return 'admin_role_denied' as const;
+      // Count only when an active system admin would actually be demoted.
+      if (
+        target.accountStatus === 'active' &&
+        currentRoleKey === 'admin' &&
+        role.key !== 'admin' &&
+        wouldRemoveLastAdmin(currentRoleKey, role.key, await countActiveSystemAdmins(tx))
+      ) {
+        return 'last_admin' as const;
       }
 
+      // Dual-write role representations and the audit record in the same transaction.
       await tx
         .update(users)
         .set({ role: legacyRole, roleId: role.id, updatedAt: new Date() })
@@ -86,6 +119,7 @@ export const PATCH = withWebAuth(
     });
 
     if (result === 'user_missing') return NextResponse.json({ error: 'not_found' }, { status: 404 });
+    if (result === 'account_deleted') return NextResponse.json({ error: 'account_deleted' }, { status: 409 });
     if (result === 'role_missing') return NextResponse.json({ error: 'role_not_found' }, { status: 404 });
     if (result === 'admin_role_denied')
       return NextResponse.json({ error: 'admin_role_requires_system_admin' }, { status: 403 });
