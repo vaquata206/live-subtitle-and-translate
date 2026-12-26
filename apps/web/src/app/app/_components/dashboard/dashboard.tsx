@@ -6,6 +6,7 @@ import { Badge } from '@lst/ui/components/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@lst/ui/components/card';
 import type { ReactNode } from 'react';
 import { DashboardMeetings } from './dashboard-meetings';
+import { DashboardMetricsSkeleton } from './dashboard-loading';
 import styles from './dashboard.module.css';
 import { useDashboardMetrics } from '../../_hooks/use-dashboard-metrics';
 
@@ -179,7 +180,7 @@ export function Dashboard({
               </p>
             )}
           </div>
-          {loading && (
+          {loading && metrics && (
             <span className={styles.loadingLabel} role="status">
               Đang cập nhật…
             </span>
@@ -200,9 +201,10 @@ export function Dashboard({
             </button>
           </div>
         ) : loading && !metrics ? (
-          <p className={styles.notice} role="status">
-            Đang tải số liệu {selectedPeriod}…
-          </p>
+          <div role="status">
+            <span className="sr-only">Đang tải số liệu {selectedPeriod}…</span>
+            <DashboardMetricsSkeleton />
+          </div>
         ) : metrics ? (
           <>
             <div className={styles.metricGrid} aria-busy={loading}>
@@ -239,11 +241,13 @@ export function Dashboard({
                 </CardHeader>
                 <CardContent>
                   <p className={styles.metricValue}>{formatNumber(metrics.metrics.meetingCount)}</p>
-                  <p className={styles.metricDetail}>Bắt đầu trong kỳ đã chọn</p>
+                  <p className={styles.metricDetail}>
+                    {loading ? 'Bắt đầu trong kỳ đang hiển thị' : 'Bắt đầu trong kỳ đã chọn'}
+                  </p>
                 </CardContent>
               </Card>
             </div>
-            {isEmpty && (
+            {isEmpty && !loading && (
               <p className={styles.emptyState} role="status">
                 Chưa có hoạt động được ghi nhận trong kỳ này.
               </p>

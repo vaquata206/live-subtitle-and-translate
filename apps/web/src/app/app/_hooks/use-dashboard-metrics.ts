@@ -41,6 +41,7 @@ export function useDashboardMetrics({
   const [endDate, setEndDate] = useState(initialEndDate);
   const [requestResult, setRequestResult] = useState<{
     key: string;
+    scope: MetricsScope;
     metrics?: MetricsResponse;
     error?: string;
   } | null>(null);
@@ -48,11 +49,15 @@ export function useDashboardMetrics({
 
   const { query, validationError } = buildMetricsQuery({ scope: metricsScope, period, month, startDate, endDate });
   const requestKey = `${query}:${reloadKey}`;
-  // Only display results for the active period and retry.
   const matchingResult = requestResult?.key === requestKey ? requestResult : null;
-  const metrics = validationError ? null : (matchingResult?.metrics ?? null);
   const error = validationError || matchingResult?.error || '';
   const loading = canReadMetrics && !validationError && matchingResult === null;
+  // Previous results are shown only during a pending request in the same scope.
+  const metrics = validationError
+    ? null
+    : (matchingResult?.metrics ??
+      (loading && requestResult?.scope === metricsScope ? requestResult.metrics : null) ??
+      null);
 
   useEffect(() => {
     if (!canReadMetrics || validationError) return;
@@ -60,19 +65,25 @@ export function useDashboardMetrics({
     fetch(`/api/metrics?${query}`, { signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) {
-          setRequestResult({ key: requestKey, error: errorText(response.status) });
+          if (!controller.signal.aborted) {
+            setRequestResult({ key: requestKey, scope: metricsScope, error: errorText(response.status) });
+          }
           return;
         }
         const result = (await response.json()) as MetricsResponse;
-        setRequestResult({ key: requestKey, metrics: result });
+        if (!controller.signal.aborted) setRequestResult({ key: requestKey, scope: metricsScope, metrics: result });
       })
       .catch((cause: unknown) => {
-        if (cause instanceof DOMException && cause.name === 'AbortError') return;
-        setRequestResult({ key: requestKey, error: 'Không thể kết nối để tải số liệu. Hãy thử lại.' });
+        if (controller.signal.aborted || (cause instanceof DOMException && cause.name === 'AbortError')) return;
+        setRequestResult({
+          key: requestKey,
+          scope: metricsScope,
+          error: 'Không thể kết nối để tải số liệu. Hãy thử lại.',
+        });
       });
 
     return () => controller.abort();
-  }, [canReadMetrics, query, requestKey, validationError]);
+  }, [canReadMetrics, metricsScope, query, requestKey, validationError]);
 
   const selectedPeriod =
     period === 'month' ? (month ? formatMetricsMonth(month) : 'tháng đã chọn') : `${startDate} – ${endDate}`;

@@ -1,6 +1,6 @@
 'use client';
 
-import Link from 'next/link';
+import Link, { useLinkStatus } from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   AudioLines,
@@ -88,7 +88,7 @@ export function AppShell({
               onClick={isMobile ? closeMobileNavigation : undefined}
             >
               <LayoutDashboard size={18} aria-hidden="true" />
-              <span>Tổng quan</span>
+              <NavigationLabel>Tổng quan</NavigationLabel>
             </Link>
           )}
           {canViewMeetings && (
@@ -99,7 +99,7 @@ export function AppShell({
               onClick={isMobile ? closeMobileNavigation : undefined}
             >
               <Captions size={18} aria-hidden="true" />
-              <span>Cuộc họp</span>
+              <NavigationLabel>Cuộc họp</NavigationLabel>
             </Link>
           )}
           {canManageRoles && (
@@ -110,7 +110,7 @@ export function AppShell({
               onClick={isMobile ? closeMobileNavigation : undefined}
             >
               <UsersRound size={18} aria-hidden="true" />
-              <span>Vai trò và người dùng</span>
+              <NavigationLabel>Vai trò và người dùng</NavigationLabel>
             </Link>
           )}
         </nav>
@@ -128,10 +128,7 @@ export function AppShell({
               </span>
               <span className={styles.planInfo}>
                 <span className={styles.planLabel}>Gói hiện tại</span>{' '}
-                <strong className={styles.planName}>{planLabel}</strong>{' '}
-                <span className={styles.planAction}>
-                  Xem quyền lợi <ArrowUpRight size={14} aria-hidden="true" />
-                </span>
+                <strong className={styles.planName}>{planLabel}</strong> <PlanAction />
               </span>
             </Link>
           )}
@@ -156,6 +153,7 @@ export function AppShell({
               aria-label={
                 isMobile ? (mobileOpen ? 'Đóng menu' : 'Mở rộng menu') : collapsed ? 'Mở rộng menu' : 'Thu gọn menu'
               }
+
               aria-expanded={isMobile ? mobileOpen : !collapsed}
               aria-controls="app-navigation"
               onClick={toggleNavigation}
@@ -164,10 +162,6 @@ export function AppShell({
             </button>
             <span className={styles.headerDivider} aria-hidden="true" />
             <div className={styles.topbarTitle}>
-              <span className={styles.topbarSection}>Không gian làm việc</span>
-              <span aria-hidden="true" className={styles.topbarDivider}>
-                /
-              </span>
               <span>{currentPage}</span>
             </div>
             <div className={styles.headerActions}>
@@ -180,5 +174,19 @@ export function AppShell({
         </div>
       </div>
     </div>
+  );
+}
+
+function NavigationLabel({ children }: { children: React.ReactNode }) {
+  const { pending } = useLinkStatus();
+  return <span data-navigation-pending={pending ? '' : undefined}>{children}</span>;
+}
+
+function PlanAction() {
+  const { pending } = useLinkStatus();
+  return (
+    <span className={styles.planAction} data-navigation-pending={pending ? '' : undefined}>
+      Xem quyền lợi <ArrowUpRight size={14} aria-hidden="true" />
+    </span>
   );
 }

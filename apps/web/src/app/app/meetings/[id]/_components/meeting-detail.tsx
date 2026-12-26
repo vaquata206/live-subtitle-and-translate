@@ -4,6 +4,7 @@ import type { MeetingMinutes } from '@lst/core/types';
 import { ExtensionShareResponseSchema } from '@lst/protocol/auth';
 import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
+import { MeetingDetailContentSkeleton } from './meeting-detail-loading';
 import styles from './meeting-detail.module.css';
 
 type Meeting = {
@@ -119,7 +120,7 @@ export function MeetingDetail({
         Quay lại cuộc họp
       </Link>
       {!current ? (
-        <p role="status">Đang tải thông tin cuộc họp…</p>
+        <MeetingDetailContentSkeleton />
       ) : current.error ? (
         <div className={styles.notice} role="alert">
           <p>{current.error}</p>

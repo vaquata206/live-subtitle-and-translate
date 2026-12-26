@@ -171,6 +171,11 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1rem;
+  transition: opacity 160ms ease;
+}
+
+.metricGrid[aria-busy='true'] {
+  opacity: 0.6;
 }
 
 .metric {
@@ -605,6 +610,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .metricGrid {
+    transition: none;
+  }
+
   .dashboard * {
     scroll-behavior: auto;
   }

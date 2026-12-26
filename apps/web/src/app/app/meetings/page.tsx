@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { eq, schema } from '@lst/db';
 import { redirect } from 'next/navigation';
 import { getCurrentUser, getServerDb } from '@/lib/auth/server';
-import { MeetingsList } from './meetings-list';
+import { MeetingsList } from './_components/meetings-list';
 
 export const metadata: Metadata = {
   title: 'Cuộc họp',

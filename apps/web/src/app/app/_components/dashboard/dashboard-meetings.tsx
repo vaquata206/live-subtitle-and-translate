@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { DashboardMeetingsSkeleton } from './dashboard-loading';
 import styles from './dashboard.module.css';
 
 type Meeting = {
@@ -98,9 +99,10 @@ export function DashboardMeetings({ canViewMeetings, timezone }: { canViewMeetin
           Tài khoản chưa được cấp quyền xem danh sách cuộc họp.
         </p>
       ) : !current ? (
-        <p className={styles.notice} role="status">
-          Đang tải cuộc họp…
-        </p>
+        <div role="status">
+          <span className="sr-only">Đang tải cuộc họp…</span>
+          <DashboardMeetingsSkeleton />
+        </div>
       ) : current.error ? (
         <div className={styles.errorState} role="alert">
           <p>{current.error}</p>

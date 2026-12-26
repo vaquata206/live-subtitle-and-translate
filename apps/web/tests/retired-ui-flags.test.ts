@@ -33,8 +33,8 @@ vi.mock('@/lib/subscriptions', () => ({ getActiveSubscriptionPlan: async () => n
 vi.mock('../src/app/app/_components/dashboard/dashboard', () => ({ Dashboard: () => null }));
 vi.mock('../src/app/app/_components/dashboard/extension-connection', () => ({ ExtensionConnection: () => null }));
 vi.mock('../src/app/app/_components/shell/app-shell', () => ({ AppShell: () => null }));
-vi.mock('../src/app/app/meetings/meetings-list', () => ({ MeetingsList: () => null }));
-vi.mock('../src/app/app/meetings/[id]/meeting-detail', () => ({ MeetingDetail: () => null }));
+vi.mock('../src/app/app/meetings/_components/meetings-list', () => ({ MeetingsList: () => null }));
+vi.mock('../src/app/app/meetings/[id]/_components/meeting-detail', () => ({ MeetingDetail: () => null }));
 
 import AppDashboardPage from '../src/app/app/page';
 import AuthenticatedAppLayout from '../src/app/app/layout';

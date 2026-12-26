@@ -127,6 +127,18 @@
   font-weight: 600;
 }
 
+.shell:has([data-navigation-pending]) .navigation a[aria-current='page']:not(:has([data-navigation-pending])) {
+  background: transparent;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+.navigation a:has([data-navigation-pending]) {
+  background: var(--secondary);
+  color: var(--primary);
+  font-weight: 600;
+}
+
 .navigation svg,
 .sidebarFooter svg {
   flex: 0 0 auto;
@@ -151,7 +163,8 @@
 }
 
 .sidebarFooter .planCard:hover,
-.sidebarFooter .planCard[aria-current='page'] {
+.sidebarFooter .planCard[aria-current='page'],
+.sidebarFooter .planCard:has([data-navigation-pending]) {
   border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
   background: var(--secondary);
   color: var(--foreground);
@@ -265,13 +278,6 @@
   font-size: 0.85rem;
   color: var(--muted-foreground);
   font-weight: 400;
-}
-
-.topbarSection,
-.topbarDivider {
-  color: var(--muted-foreground);
-  font-weight: 400;
-  white-space: nowrap;
 }
 
 .topbarTitle > span:last-child {
@@ -454,13 +460,6 @@
 .collapsed .sidebarFooter .planCard:hover,
 .collapsed .sidebarFooter .planCard[aria-current='page'] {
   background: var(--secondary);
-}
-
-@media (max-width: 64rem) {
-  .topbarSection,
-  .topbarDivider {
-    display: none;
-  }
 }
 
 @media (max-width: 48rem) {

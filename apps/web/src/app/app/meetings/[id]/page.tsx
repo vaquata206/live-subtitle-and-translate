@@ -4,7 +4,7 @@ import { MeetingIdParamsSchema } from '@lst/protocol';
 import { notFound, redirect } from 'next/navigation';
 import { resolveEffectiveUserEntitlements } from '@/lib/auth/entitlements';
 import { getCurrentUser, getServerDb } from '@/lib/auth/server';
-import { MeetingDetail } from './meeting-detail';
+import { MeetingDetail } from './_components/meeting-detail';
 
 export const metadata = { title: 'Chi tiết cuộc họp', robots: { index: false, follow: false } };
 

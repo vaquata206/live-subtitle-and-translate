@@ -416,6 +416,161 @@ test.describe('PR7 app dashboard and shell', () => {
     ).toBeLessThanOrEqual(0);
   });
 
+  test('meeting filters and pagination retain the previous results only while loading', async ({ page }) => {
+    let releasePage: (() => void) | undefined;
+    let releaseDenied: (() => void) | undefined;
+    await page.route('**/api/meetings?*', async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const status = params.get('status');
+      const offset = Number(params.get('offset'));
+      if (status === 'ended') {
+        await new Promise<void>((resolve) => {
+          releaseDenied = resolve;
+        });
+        await route.fulfill({ status: 403, contentType: 'application/json', body: '{}' });
+        return;
+      }
+      if (offset > 0) {
+        await new Promise<void>((resolve) => {
+          releasePage = resolve;
+        });
+      }
+      const count = offset === 0 ? 21 : 1;
+      await route.fulfill({
+        json: {
+          meetings: Array.from({ length: count }, (_, index) => ({
+            id: `live-${offset + index}`,
+            title: `Synthetic live ${offset + index}`,
+            platform: null,
+            status: 'live',
+            startedAt: '2026-01-01T00:00:00.000Z',
+            endedAt: null,
+          })),
+        },
+      });
+    });
+
+    await page.goto('/app/meetings');
+    await expect(page.getByText('Synthetic live 0')).toBeVisible();
+    await page.getByRole('button', { name: 'Trang sau' }).click();
+    await expect.poll(() => Boolean(releasePage)).toBe(true);
+    await expect(page.getByText('Synthetic live 0')).toBeVisible();
+    await expect(page.getByRole('list').filter({ hasText: 'Synthetic live 0' })).toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByText('Trang 1', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Trang sau' })).toBeDisabled();
+    if (!releasePage) throw new Error('The next page request did not start.');
+    releasePage();
+    await expect(page.getByText('Synthetic live 20')).toBeVisible();
+    await expect(page.getByText('Trang 2', { exact: true })).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Đã kết thúc' }).click();
+    await expect.poll(() => Boolean(releaseDenied)).toBe(true);
+    await expect(page.getByText('Synthetic live 20')).toBeVisible();
+    if (!releaseDenied) throw new Error('The filtered request did not start.');
+    releaseDenied();
+    await expect(page.getByRole('tabpanel').getByRole('alert')).toContainText('Tài khoản chưa được cấp quyền');
+    await expect(page.getByText('Synthetic live 20')).toHaveCount(0);
+  });
+
+  test('dashboard keeps the previous reporting period visible while updating', async ({ page }) => {
+    let releaseUpdate: (() => void) | undefined;
+    await page.route('**/api/metrics?*', async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const isUpdated = params.get('startDate') === '2026-02-01';
+      if (params.get('startDate') === '2026-03-01') {
+        await route.fulfill({ status: 403, json: {} });
+        return;
+      }
+      if (isUpdated) {
+        await new Promise<void>((resolve) => {
+          releaseUpdate = resolve;
+        });
+      }
+      await route.fulfill({
+        json: {
+          scope: 'own',
+          timezone: 'UTC',
+          range: isUpdated
+            ? { startDate: '2026-02-01', endDate: '2026-02-28' }
+            : { startDate: '2026-01-01', endDate: '2026-01-31' },
+          metrics: { sttSeconds: isUpdated ? 150 : 75, sttMinutes: 1.25, llmTokens: 0, meetingCount: 0 },
+        },
+      });
+    });
+
+    await page.goto('/app');
+    await expect(page.getByText('75 giây đã xử lý')).toBeVisible();
+    await page.getByLabel('Chọn tháng báo cáo').fill('2026-02');
+    await expect.poll(() => Boolean(releaseUpdate)).toBe(true);
+    await expect(page.getByText('75 giây đã xử lý')).toBeVisible();
+    await expect(page.locator('[aria-busy="true"]').filter({ hasText: '75 giây đã xử lý' })).toBeVisible();
+    await expect(page.getByText('2026-01-01 – 2026-01-31')).toBeVisible();
+    if (!releaseUpdate) throw new Error('The metrics update did not start.');
+    releaseUpdate();
+    await expect(page.getByText('150 giây đã xử lý')).toBeVisible();
+    await expect(page.getByText('75 giây đã xử lý')).toHaveCount(0);
+    await page.getByLabel('Chọn tháng báo cáo').fill('2026-03');
+    await expect(page.getByRole('region', { name: 'Mức sử dụng' }).getByRole('alert')).toContainText(
+      'Tài khoản chưa được cấp quyền',
+    );
+    await expect(page.getByText('150 giây đã xử lý')).toHaveCount(0);
+  });
+
+  test('navigation highlights the pending destination before the URL changes', async ({ page }) => {
+    let releaseNavigation: (() => void) | undefined;
+    let navigationRequested = false;
+    const navigationGate = new Promise<void>((resolve) => {
+      releaseNavigation = resolve;
+    });
+    await page.route('**/app/meetings?**', async (route) => {
+      if (!new URL(route.request().url()).searchParams.has('_rsc')) {
+        await route.continue();
+        return;
+      }
+      navigationRequested = true;
+      await navigationGate;
+      await route.continue();
+    });
+    await page.goto('/app');
+    const navigation = page.getByRole('navigation', { name: 'Không gian làm việc' });
+    const destination = navigation.getByRole('link', { name: 'Cuộc họp' });
+    const current = navigation.getByRole('link', { name: 'Tổng quan' });
+    await destination.click();
+    await expect.poll(() => navigationRequested).toBe(true);
+    await expect(destination.locator('[data-navigation-pending]')).toBeAttached();
+    await expect(current).toHaveAttribute('aria-current', 'page');
+    await expect(destination).not.toHaveAttribute('aria-current', 'page');
+    const colors = await Promise.all([
+      destination.evaluate((element) => getComputedStyle(element).color),
+      current.evaluate((element) => getComputedStyle(element).color),
+    ]);
+    expect(colors[0]).not.toBe(colors[1]);
+    if (!releaseNavigation) throw new Error('The navigation request did not start.');
+    releaseNavigation();
+    await expect(page).toHaveURL(/\/app\/meetings$/);
+    await expect(destination).toHaveAttribute('aria-current', 'page');
+  });
+
+  test('meeting loading skeleton stays inside the shared shell', async ({ page }) => {
+    let releaseMeetings: (() => void) | undefined;
+    await page.route('**/api/meetings?*', async (route) => {
+      await new Promise<void>((resolve) => {
+        releaseMeetings = resolve;
+      });
+      await route.fulfill({ json: { meetings: [] } });
+    });
+    await page.goto('/app/meetings');
+    await expect(page.getByRole('heading', { name: 'Cuộc họp', exact: true })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Đang tải cuộc họp' })).toBeVisible();
+    await expect(page.locator('#app-navigation')).toBeVisible();
+    await expect(page.locator('header').first()).toBeVisible();
+    await expect(page.locator('#workspace-content [data-slot="skeleton"]').first()).toHaveCSS('animation-name', 'none');
+    await expect.poll(() => Boolean(releaseMeetings)).toBe(true);
+    if (!releaseMeetings) throw new Error('The meetings request did not start.');
+    releaseMeetings();
+    await expect(page.getByText('Không có cuộc họp đang diễn ra.')).toBeVisible();
+  });
+
   test('dashboard announces loading, empty, and recoverable error states', async ({ page }) => {
     let releaseMetrics: (() => void) | undefined;
     await page.route('**/api/metrics?*', async (route) => {

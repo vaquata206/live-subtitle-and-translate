@@ -3,6 +3,7 @@ export { Button, buttonVariants, type ButtonProps } from './components/button';
 export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from './components/card';
 export { Input, Label } from './components/input';
 export { Badge, badgeVariants, LiveBadge, type BadgeProps } from './components/badge';
+export { Skeleton } from './components/skeleton';
 export { TranscriptSegment, type TranscriptSegmentProps } from './components/transcript-segment';
 export { MarketingNavigation, type MarketingNavigationProps } from './components/marketing-navigation';
 export { FaqList, type FaqListProps } from './components/faq-list';

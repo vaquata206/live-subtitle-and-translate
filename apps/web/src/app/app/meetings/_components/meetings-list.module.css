@@ -96,6 +96,18 @@
   border-radius: 0.85rem;
   background: var(--card);
   list-style: none;
+  transition: opacity 160ms ease;
+}
+
+.meetingList[aria-busy='true'],
+.emptyState[aria-busy='true'] {
+  opacity: 0.6;
+}
+
+.loadingLabel {
+  margin-bottom: 0.75rem;
+  color: var(--muted-foreground);
+  font-size: 0.85rem;
 }
 
 .meeting {
@@ -234,6 +246,12 @@
     align-items: flex-start;
     flex-wrap: wrap;
     gap: 0.7rem;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .meetingList {
+      transition: none;
+    }
   }
   .meetingBody {
     width: calc(100% - 3.2rem);
