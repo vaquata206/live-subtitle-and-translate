@@ -17,12 +17,20 @@ function AlertDialogPortal(props: ComponentProps<typeof AlertDialogPrimitive.Por
   return <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" {...props} />;
 }
 
+/**
+ * Purpose: display the modal backdrop for shared alert dialogs.
+ * Inputs: Radix overlay props and optional utility classes.
+ * Output: a styled overlay that respects reduced-motion preferences.
+ * Errors: none.
+ * Side effects: Radix uses the backdrop to block interaction with background content.
+ * Constraints: render within an AlertDialog portal and preserve its open-state attributes.
+ */
 function AlertDialogOverlay({ className, ...props }: ComponentProps<typeof AlertDialogPrimitive.Overlay>) {
   return (
     <AlertDialogPrimitive.Overlay
       data-slot="alert-dialog-overlay"
       className={cn(
-        'fixed inset-0 z-50 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0',
+        'fixed inset-0 z-50 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0 motion-reduce:data-[state=closed]:animate-none motion-reduce:data-[state=open]:animate-none',
         className,
       )}
       {...props}

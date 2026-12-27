@@ -95,6 +95,8 @@ app/app/admin/roles/
 
 Không tạo thư mục trống; có thể nhóm component theo chức năng trong `_components/` và đặt CSS Module cạnh component sử dụng. Các file đặc biệt của App Router và CSS Module dành riêng cho chính `page.tsx` hoặc `layout.tsx` có thể đặt cạnh entry point. Thư mục bắt đầu bằng `_` không được App Router đưa vào URL, nhưng **không phải ranh giới bảo mật**.
 
+Browser API client có thể dùng `requestJson` từ `apps/web/src/lib/api-client.ts` cho endpoint trả JSON: truyền dữ liệu qua `json`, các tùy chọn `fetch` (bao gồm `signal`) vẫn được giữ nguyên. Lỗi HTTP là `ApiError` với `status` và `code`; lỗi mạng, hủy request và JSON thành công không hợp lệ được chuyển tiếp. Kiểu generic chỉ hỗ trợ TypeScript, không validate dữ liệu runtime; dùng schema protocol khi cần kiểm tra response. Các endpoint stream hoặc phản hồi không có JSON giữ cách xử lý riêng.
+
 Ví dụ thực tế cho workspace `/app`:
 
 ```text
@@ -149,10 +151,13 @@ Trong `/app`, `_components/shell/app-shell.tsx` điều phối layout; `_hooks/u
 
 Khi chuyển trang trong workspace, `loading.tsx` cung cấp skeleton theo bố cục của từng route bên trong layout dùng chung, không thay sidebar hoặc header. Menu thể hiện liên kết đang chuyển ngay khi Next.js báo trạng thái chờ; `aria-current` chỉ theo URL đã xác nhận. Khi đổi kỳ báo cáo, lọc hoặc phân trang cuộc họp, giữ kết quả trước đó cùng kỳ hoặc số trang thực tế, làm mờ và thông báo đang cập nhật; không dùng lại dữ liệu cũ sau lỗi hoặc từ chối quyền. Các skeleton và chuyển động phải hỗ trợ trình đọc màn hình và `prefers-reduced-motion`.
 
+Mọi trạng thái đang tải phải có spinner hoặc skeleton nhìn thấy được; không chỉ hiển thị dòng chữ. Kèm thông báo trạng thái cho trình đọc màn hình, giữ bố cục ổn định và tôn trọng `prefers-reduced-motion`.
+
 ## Phản hồi thay đổi dữ liệu
 
 - Mọi mutation (tạo, sửa, xóa, gán vai trò hoặc thay đổi dữ liệu khác) phải hiển thị trạng thái đang xử lý ngay trên control và hàng liên quan; khóa thao tác trùng lặp trong thời gian chờ.
 - Dùng `AlertDialog` cho thao tác phá hủy hoặc khó hoàn tác và `Dialog` cho form modal. Không dùng `window.confirm`, `window.alert`, native `<dialog>` hoặc custom overlay.
+- Với xác nhận xóa thông thường, dùng `ConfirmationDialog` từ `@lst/ui/components/confirmation-dialog`: truyền trạng thái mở/đang xử lý, nội dung, nhãn và callback. Callback xác nhận trả `true` sau thành công, hoặc thông báo lỗi và trả `false` để giữ dialog mở; dialog ngăn đóng và gửi trùng khi đang xử lý.
 - Kết quả mutation thành công hoặc thất bại được hiển thị bằng Sonner thông qua `@lst/ui/components/sonner`; tự đóng sau 3.5 giây, có nút đóng, enter/leave animation của Sonner và `prefers-reduced-motion`. Không tự triển khai UI hoặc timer toast riêng.
 - Toast thành công dùng role `status`/`aria-live="polite"`; lỗi dùng role `alert`/`aria-live="assertive"`. Tên thông báo ngắn, dùng động từ hành động đã hoàn tất, không hiển thị dữ liệu nhạy cảm.
 - Loading, toast và dialog dùng cùng pattern chuyển động và token thiết kế của màn `/app`; không làm layout dịch chuyển hoặc kéo dài row khi kết quả thay đổi.
@@ -169,3 +174,25 @@ Thẻ gói ở cuối sidebar hiển thị tên gói đăng ký active/trialing 
 - State chia sẻ cần một nguồn quản lý rõ ràng. Với viewer, `_hooks/use-viewer-stream.ts` quản lý snapshot và SSE; `_hooks/use-viewer-timeline.ts` giữ bộ lọc và trạng thái theo dõi bên ngoài panel có thể remount. Quy trình vào viewer và phiên đang xem là hai trạng thái khác nhau.
 - Unit test đặt trong `apps/web/tests/**/*.test.ts`; Playwright E2E đặt trong `apps/web/e2e/*.spec.ts`, chỉ dùng dữ liệu giả. Test các hành vi và ranh giới bị thay đổi, bao gồm đường từ chối quyền khi có liên quan.
 - Cấu hình TypeScript cho E2E nằm trong `apps/web/e2e/tsconfig.json`; chạy `corepack pnpm --filter @lst/web test:e2e:typecheck` để kiểm tra cả cấu hình Playwright.
+
+### Wrapper xác thực, quyền và dữ liệu API
+
+`withWebAuth` hỗ trợ cấu hình theo từng route để xác thực, kiểm tra permission cố định và parse `params`, `query`, `body` trước khi handler chạy. Ví dụ:
+
+```ts
+withWebAuth(
+  {
+    permission: 'roles.manage',
+    params: RoleIdParamsSchema,
+    body: UpdateRoleSchema,
+    order: ['permission', 'params', 'body'],
+  },
+  async (_request, _actor, { admin, params, body }) => {
+    // Permission và input đã được kiểm tra; giữ nghiệp vụ và transaction tại handler.
+  },
+);
+```
+
+Xác thực luôn chạy trước; sau đó wrapper chạy các check được cấu hình theo `order`, rồi chạy các check còn lại theo thứ tự mặc định `permission`, `params`, `query`, `body`. Chỉ check có khai báo mới được thực hiện. Permission cố định dùng helper admin hiện có và handler nhận `admin` gồm actor, database và permission set. Schema dùng `safeParse`; params lấy từ Next.js route context, query chuyển từ URL search params thành object, body đọc JSON. Thiếu quyền trả response từ helper (403), body JSON sai hoặc schema không hợp lệ trả `{ error: 'invalid_input' }` với status 400; handler không được gọi.
+
+Giữ nguyên thứ tự kiểm tra cũ khi cấu hình `order`, vì thứ tự đó có thể quyết định lỗi API quan sát được. Các quyền phụ thuộc query/scope, ownership/tài nguyên, entitlement, audit từ chối, transaction và quy tắc nghiệp vụ tiếp tục ở handler; không khai báo một permission chung thay cho các quyết định đó. Overload auth-only cũ vẫn phù hợp route không có permission/input bổ sung.

@@ -337,6 +337,8 @@ Trong transaction mutation, đọc lại trạng thái và effective role sau kh
 - Unlock chỉ cho phép một lần đăng nhập mới tạo session mới. Không bỏ `revokedAt`, không tái sử dụng refresh token cũ và không tự đăng nhập lại.
 - Publisher protocol 1–2 tiếp tục recheck session khi kết nối đang mở; khi account bị lock/delete, lần kiểm tra tiếp theo thất bại và socket bị đóng. Publisher protocol 3 trở lên không recheck session trên socket đã mở: revoke chỉ có hiệu lực với publisher khi reconnect. Không mô tả revoke là đóng tức thời mọi socket protocol 3+; các giới hạn protocol/version hiện có vẫn được giữ.
 
+Enforcement runtime của issue #6 dùng cùng hợp đồng: Google callback resolve identity đã liên kết và user theo email trước khi cấp credential; không tạo user thay thế cho identity liên kết với account `locked`/`deleted`. Web/extension session issuance khóa hàng user và kiểm tra `active` trong transaction trước khi ghi session; session validation kiểm tra trạng thái `active` cùng expiry/revocation. Realtime kiểm tra trạng thái tại admission và khi recheck session theo mode protocol hiện hành. Đây là thực thi hợp đồng đã chốt, không thay đổi cách phân biệt lỗi đăng nhập hoặc semantics kết nối protocol 3+.
+
 ### Thứ tự triển khai và rollback
 
 1. Sao lưu và áp migration additive; user cũ được backfill sang `active`, không xóa/đổi dữ liệu hiện có. Seed catalog/permission `user.manage` và cấp cho system admin; role tùy chỉnh không tự nhận quyền.

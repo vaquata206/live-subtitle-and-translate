@@ -20,6 +20,6 @@ Next.js 16 App Router: landing, user dashboard `/app`, workspace administration 
 - **User-facing copy**: Vietnamese for UI copy, English for code/comments/commits. Once next-intl is configured, remove hard-coded UI strings.
 - **Accessibility**: WCAG 2.2 AA; keyboard reachable; visible focus; labelled inputs; polite/assertive live regions; `prefers-reduced-motion`; run the a11y Storybook addon/axe for changed UI.
 - **Performance**: prefer Server Components; add `"use client"` only for browser interaction; avoid large client dependencies and unnecessary client state.
-- **Privacy**: never log or expose transcripts, minutes, emails, tokens or secrets. Log ids and counts only.
+- **Privacy**: never log or expose transcripts, minutes, tokens or secrets. Log ids and counts only.
 - **Tests**: Playwright in `apps/web/e2e/*.spec.ts` uses synthetic data only. Vitest in `apps/web/tests/**/*.test.ts` covers changed behavior and denied paths. Verify UI at desktop/mobile widths and keyboard/axe flow.
 - **Definition of Done**: run `corepack pnpm --filter @lst/web lint typecheck test`; also run relevant UI package checks when changing `packages/ui`. Never report success unless these checks were run and passed or state the exact unavailable check.

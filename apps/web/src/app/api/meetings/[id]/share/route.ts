@@ -1,23 +1,24 @@
 import { and, eq, schema } from '@lst/db';
 import { EntitlementError, requireFeature } from '@lst/entitlements';
 import { MeetingIdParamsSchema, MeetingShareUpdateSchema } from '@lst/protocol/auth';
-import { NextResponse, type NextRequest } from 'next/server';
-import { getServerDb, type CurrentUser } from '@/lib/auth/server';
+import { NextResponse } from 'next/server';
+import { getServerDb } from '@/lib/auth/server';
 import { withWebAuth } from '@/lib/auth/api-middleware';
 import { resolveEffectiveUserEntitlements } from '@/lib/auth/entitlements';
 import { getOrCreateShare, ShareConflict } from '@/lib/shares/create-share';
 
 export const PUT = withWebAuth(
-  async (request: NextRequest, actor: CurrentUser, { params }: { params: Promise<{ id: string }> }) => {
-    const parsedParams = MeetingIdParamsSchema.safeParse(await params);
-    const body = MeetingShareUpdateSchema.safeParse(await request.json().catch(() => null));
-    if (!parsedParams.success || !body.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
-
+  {
+    params: MeetingIdParamsSchema,
+    body: MeetingShareUpdateSchema,
+    order: ['params', 'body'],
+  },
+  async (_request, actor, { params, body }) => {
     const db = getServerDb();
     const [meeting] = await db
       .select({ id: schema.meetings.id, ownerId: schema.meetings.ownerId })
       .from(schema.meetings)
-      .where(and(eq(schema.meetings.id, parsedParams.data.id), eq(schema.meetings.ownerId, actor.id)))
+      .where(and(eq(schema.meetings.id, params.id), eq(schema.meetings.ownerId, actor.id)))
       .limit(1);
     if (!meeting) return NextResponse.json({ error: 'not_found' }, { status: 404 });
     const entitlements = await resolveEffectiveUserEntitlements(db, actor.id);
@@ -47,8 +48,8 @@ export const PUT = withWebAuth(
           .limit(1);
         if (!current || current.status !== 'live') throw new ShareConflict('meeting_ended');
         return getOrCreateShare(tx, meeting.id, {
-          expiresAt: body.data.expiresAt ? new Date(body.data.expiresAt) : null,
-          allowDownload: body.data.allowDownload,
+          expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,
+          allowDownload: body.allowDownload,
         });
       });
       return NextResponse.json(share, { headers: { 'Cache-Control': 'no-store' } });

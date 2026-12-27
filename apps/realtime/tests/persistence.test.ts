@@ -22,6 +22,7 @@ function database() {
     tokenExpiresAt: new Date(Date.now() + 60_000),
     tokenRevoked: false,
     tokenOwner: 'owner',
+    accountStatus: 'active' as 'active' | 'locked' | 'deleted',
     meeting: {
       id: meetingId,
       ownerId: 'owner',
@@ -61,12 +62,20 @@ function database() {
   const db = {
     select: vi.fn(() => {
       let table: unknown;
+      let condition: unknown;
       const rows = () => {
         if (table === state.failTable) throw new Error('sensitive database parameters');
-        if (table === schema.deviceRefreshTokens)
-          return state.tokenActive && !state.tokenRevoked && state.tokenExpiresAt.getTime() > Date.now()
+        if (table === schema.deviceRefreshTokens) {
+          const rendered = render(condition);
+          const accountStatusCondition =
+            rendered.sql.includes('"account_status" =') && rendered.params.includes('active');
+          return state.tokenActive &&
+            !state.tokenRevoked &&
+            state.tokenExpiresAt.getTime() > Date.now() &&
+            (!accountStatusCondition || state.accountStatus === 'active')
             ? [{ userId: state.tokenOwner, refreshTokenId: 'refresh-id' }]
             : [];
+        }
         if (table === schema.meetings) return state.meeting ? [state.meeting] : [];
         if (table === schema.meetingShares) return state.share ? [state.share] : [];
         if (table === schema.viewerGrants) return state.grant ? [state.grant] : [];
@@ -93,6 +102,7 @@ function database() {
           return query;
         },
         where: (expression: unknown) => {
+          condition = expression;
           conditions.push({ table, expression });
           return query;
         },
@@ -225,6 +235,8 @@ describe('database publishing authorization', () => {
       expect(condition.sql).toContain('"consumed_at" is null');
       expect(condition.sql).toContain('"device_refresh_tokens"."revoked_at" is null');
       expect(condition.sql).toContain('"device_tokens"."revoked_at" is null');
+      expect(condition.sql).toContain('"account_status" =');
+      expect(condition.params).toContain('active');
     }
     expect(tokenConditions[0]!.sql).toContain('"token_hash" =');
     expect(tokenConditions[1]!.sql).toContain('"device_refresh_tokens"."id" =');
@@ -263,25 +275,29 @@ describe('database publishing authorization', () => {
     }
   });
 
-  it('detects a revoked refresh token while the established socket is idle', async () => {
-    const { db, state } = database();
-    const app = await buildServer({ deps: createRealtimeDeps(db), logger: false, validationIntervalMs: 20 });
-    await app.listen({ port: 0, host: '127.0.0.1' });
-    const { port } = app.server.address() as AddressInfo;
-    const socket = new WebSocket(`ws://127.0.0.1:${port}/v1/publish`);
-    try {
-      await once(socket, 'open');
-      const welcome = once(socket, 'message');
-      socket.send(JSON.stringify(hello));
-      await welcome;
-      const closed = once(socket, 'close');
-      state.tokenRevoked = true;
-      expect((await closed)[0]).toBe(4400);
-    } finally {
-      socket.terminate();
-      await app.close();
-    }
-  });
+  it.each(['revocation', 'account lock', 'account deletion'] as const)(
+    'detects %s while the established protocol 1–2 socket is idle',
+    async (reason) => {
+      const { db, state } = database();
+      const app = await buildServer({ deps: createRealtimeDeps(db), logger: false, validationIntervalMs: 20 });
+      await app.listen({ port: 0, host: '127.0.0.1' });
+      const { port } = app.server.address() as AddressInfo;
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/v1/publish`);
+      try {
+        await once(socket, 'open');
+        const welcome = once(socket, 'message');
+        socket.send(JSON.stringify(hello));
+        await welcome;
+        const closed = once(socket, 'close');
+        if (reason === 'revocation') state.tokenRevoked = true;
+        else state.accountStatus = reason === 'account lock' ? 'locked' : 'deleted';
+        expect((await closed)[0]).toBe(4400);
+      } finally {
+        socket.terminate();
+        await app.close();
+      }
+    },
+  );
 
   it.each([
     ['owner', (s: ReturnType<typeof database>['state']) => (s.meeting.ownerId = 'someone-else')],
@@ -327,6 +343,22 @@ describe('database publishing authorization', () => {
     await expect(deps.validateSession(session)).rejects.toThrow();
     await expect(deps.handleEvents(session, [{ ...final, seq: 2 }])).rejects.toThrow();
   });
+
+  it.each(['locked', 'deleted'] as const)(
+    'rejects new %s publisher sessions and continuously rechecks legacy sessions only',
+    async (status) => {
+      const { db, state } = database();
+      const deps = createRealtimeDeps(db);
+      const legacySession = await deps.openSession(principal, hello);
+      const connectionOnlySession = await deps.openSession(principal, { ...hello, protocol: 3 });
+
+      state.accountStatus = status;
+      expect(await deps.authenticate('synthetic')).toBeNull();
+      await expect(deps.openSession(principal, { ...hello, protocol: 3 })).rejects.toThrow();
+      await expect(deps.validateSession(legacySession)).rejects.toThrow();
+      await expect(deps.validateSession(connectionOnlySession)).resolves.toBeUndefined();
+    },
+  );
 
   it('validates interim and duplicate events in the transaction without writing them', async () => {
     const { db, state, writes } = database();

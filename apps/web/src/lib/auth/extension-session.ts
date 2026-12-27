@@ -8,6 +8,14 @@ export async function createExtensionSession(db: Database, userId: string) {
   const tokenHash = createHash('sha256').update(token).digest('hex');
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
   await db.transaction(async (tx) => {
+    const [user] = await tx
+      .select({ accountStatus: schema.users.accountStatus })
+      .from(schema.users)
+      .where(eq(schema.users.id, userId))
+      .for('update')
+      .limit(1);
+    if (!user || user.accountStatus !== 'active') throw new Error('Account is unavailable.');
+
     const [device] = await tx
       .insert(schema.deviceTokens)
       .values({
@@ -42,6 +50,7 @@ export async function getExtensionSession(db: Database, token: string) {
         isNull(schema.deviceRefreshTokens.consumedAt),
         isNull(schema.deviceRefreshTokens.revokedAt),
         isNull(schema.deviceTokens.revokedAt),
+        eq(schema.users.accountStatus, 'active'),
       ),
     )
     .limit(1);

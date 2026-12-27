@@ -1,6 +1,6 @@
 import { and, count, eq, gte, inArray, lt, schema, sum } from '@lst/db';
 import { UsageMetricsQuerySchema } from '@lst/protocol';
-import { NextResponse, type NextRequest } from 'next/server';
+import { NextResponse } from 'next/server';
 import { getUserPermissions, hasPermission } from '@/lib/auth/authorization';
 import { getServerDb } from '@/lib/auth/server';
 import { withWebAuth } from '@/lib/auth/api-middleware';
@@ -8,13 +8,10 @@ import { resolveMetricsRange } from '@/lib/metrics/date-range';
 
 const METRIC_KINDS = ['ai.managed_stt_seconds', 'ai.managed_llm_tokens'] as const;
 
-export const GET = withWebAuth(async (request: NextRequest, actor) => {
-  const parsed = UsageMetricsQuerySchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
-  if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
-
+export const GET = withWebAuth({ query: UsageMetricsQuerySchema }, async (_request, actor, { query }) => {
   const db = getServerDb();
   const permissions = await getUserPermissions(db, actor.id);
-  const permission = parsed.data.scope === 'all' ? 'dashboard.usage.read.all' : 'dashboard.usage.read.own';
+  const permission = query.scope === 'all' ? 'dashboard.usage.read.all' : 'dashboard.usage.read.own';
   if (!hasPermission(permissions, permission)) {
     return NextResponse.json({ error: 'forbidden' }, { status: 403 });
   }
@@ -25,9 +22,9 @@ export const GET = withWebAuth(async (request: NextRequest, actor) => {
     .where(eq(schema.users.id, actor.id))
     .limit(1);
   if (!account) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-  const range = resolveMetricsRange(account.timezone, parsed.data.startDate, parsed.data.endDate);
-  const userFilter = parsed.data.scope === 'all' ? undefined : eq(schema.usageEvents.userId, actor.id);
-  const meetingUserFilter = parsed.data.scope === 'all' ? undefined : eq(schema.meetings.ownerId, actor.id);
+  const range = resolveMetricsRange(account.timezone, query.startDate, query.endDate);
+  const userFilter = query.scope === 'all' ? undefined : eq(schema.usageEvents.userId, actor.id);
+  const meetingUserFilter = query.scope === 'all' ? undefined : eq(schema.meetings.ownerId, actor.id);
   const eventFilters = [
     inArray(schema.usageEvents.kind, [...METRIC_KINDS]),
     gte(schema.usageEvents.at, range.start),
@@ -56,7 +53,7 @@ export const GET = withWebAuth(async (request: NextRequest, actor) => {
 
   return NextResponse.json(
     {
-      scope: parsed.data.scope,
+      scope: query.scope,
       timezone: range.timezone,
       range: {
         startDate: range.startDate,

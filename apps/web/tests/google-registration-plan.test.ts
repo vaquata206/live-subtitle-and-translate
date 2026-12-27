@@ -7,7 +7,7 @@ vi.mock('@lst/db', async (importOriginal) => ({
   createDb: () => ({ transaction: mocks.transaction }),
 }));
 
-import { findOrCreateGoogleUser } from '../src/lib/auth/server';
+import { AccountUnavailableError, findOrCreateGoogleUser } from '../src/lib/auth/server';
 
 const profile = { sub: 'synthetic-subject', email: 'account@example.test', name: 'Synthetic User', picture: null };
 
@@ -15,7 +15,7 @@ function transaction(rows: unknown[][], insertUser: boolean) {
   const inserted: { table: unknown; values: unknown }[] = [];
   const tx = {
     select: () => {
-      const query = { from: () => query, where: () => query, limit: async () => rows.shift() ?? [] };
+      const query = { from: () => query, where: () => query, for: () => query, limit: async () => rows.shift() ?? [] };
       return query;
     },
     insert: (table: unknown) => ({
@@ -58,7 +58,7 @@ describe('Google registration default plan', () => {
       [
         [{ id: 'role-id' }],
         [],
-        [{ id: 'user-id', passwordHash: null }],
+        [{ id: 'user-id', passwordHash: null, accountStatus: 'active' }],
         [{ role: 'user', roleId: 'role-id' }],
         [{ id: 'role-id' }],
       ],
@@ -66,6 +66,21 @@ describe('Google registration default plan', () => {
     );
     expect(await findOrCreateGoogleUser(profile)).toBe('user-id');
     expect(inserted.some(({ table }) => table === schema.subscriptions)).toBe(false);
+  });
+
+  it.each(['locked', 'deleted'] as const)('does not resolve a %s linked Google identity for login', async (status) => {
+    const inserted = transaction([[{ id: 'role-id' }], [{ userId: 'user-id' }], [{ accountStatus: status }]], false);
+    await expect(findOrCreateGoogleUser(profile)).rejects.toBeInstanceOf(AccountUnavailableError);
+    expect(inserted).toEqual([]);
+  });
+
+  it('does not link a Google identity to a soft-deleted account matched by email', async () => {
+    const inserted = transaction(
+      [[{ id: 'role-id' }], [], [{ id: 'user-id', passwordHash: null, accountStatus: 'deleted' }]],
+      false,
+    );
+    await expect(findOrCreateGoogleUser(profile)).rejects.toBeInstanceOf(AccountUnavailableError);
+    expect(inserted).toEqual([]);
   });
 
   it('fails registration when an available Free plan cannot be found', async () => {

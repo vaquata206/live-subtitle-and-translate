@@ -31,4 +31,17 @@ describe('viewer access client', () => {
     await expect(isMeetingEnded('synthetic-slug')).rejects.toThrow('Không thể kiểm tra trạng thái cuộc họp.');
     await expect(openSharedMeeting('synthetic-slug', '123456')).rejects.toThrow('Máy chủ trả về dữ liệu không hợp lệ.');
   });
+
+  it('keeps rate-limit and access-denied messages for viewer requests', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ error: 'rate_limited' }, { status: 429 }))
+        .mockResolvedValueOnce(Response.json({ error: 'forbidden' }, { status: 403 })),
+    );
+
+    await expect(openSharedMeeting('synthetic-slug', '123456')).rejects.toThrow('Bạn đã thử quá nhiều lần.');
+    await expect(openSharedMeeting('synthetic-slug', '123456')).rejects.toThrow('Mã truy cập không hợp lệ');
+  });
 });
