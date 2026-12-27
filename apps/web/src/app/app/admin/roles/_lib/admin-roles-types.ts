@@ -1,4 +1,4 @@
-import type { AdminUsersResponse } from '@lst/protocol/auth';
+import type { AdminUserDetailResponse, AdminUsersResponse } from '@lst/protocol/auth';
 
 export type AdminRole = {
   id: string;
@@ -9,6 +9,8 @@ export type AdminRole = {
 };
 
 export type AdminUser = AdminUsersResponse['users'][number];
+export type AdminUserDetail = AdminUserDetailResponse['user'];
+export type AdminUserAccountAction = 'lock' | 'unlock' | 'soft_delete';
 
 export type AdminPermission = {
   key: string;

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, schema, sql } from '@lst/db';
+import { AdminUserDetailSchema, AdminUserSummarySchema } from '@lst/protocol/auth';
 
 const mocks = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
@@ -144,6 +145,67 @@ describe('admin user API', () => {
     expect(mocks.getActiveSubscriptionPlan).not.toHaveBeenCalled();
   });
 
+  it('only exposes linked method names in detail when requested', async () => {
+    const account = {
+      name: 'Synthetic account',
+      email: 'account@example.test',
+      roleName: null,
+      legacyRole: 'user',
+      status: 'active',
+      createdAt: new Date('2026-12-26T00:00:00.000Z'),
+      authMethods: ['google', 'password'],
+    };
+    const database = makeDatabase([[account], [account]]);
+    authorize(database.db);
+    mocks.getActiveSubscriptionPlan.mockResolvedValue(null);
+    const params = { params: Promise.resolve({ id: targetId }) };
+
+    const legacy = await getAdminUser(new Request(`http://localhost/api/admin/users/${targetId}`), params);
+    const legacyUser = (await legacy.json()).user;
+    expect(legacyUser).not.toHaveProperty('authMethods');
+    expect(AdminUserDetailSchema.omit({ authMethods: true }).safeParse(legacyUser).success).toBe(true);
+    const optedIn = await getAdminUser(
+      new Request(`http://localhost/api/admin/users/${targetId}`, { headers: { 'x-lst-include-auth-methods': '1' } }),
+      params,
+    );
+    expect((await optedIn.json()).user.authMethods).toEqual(['google', 'password']);
+  });
+
+  it('uses the detail query preference before a legacy header and rejects invalid values', async () => {
+    const account = {
+      name: 'Synthetic account',
+      email: 'account@example.test',
+      roleName: null,
+      legacyRole: 'user',
+      status: 'active',
+      createdAt: new Date('2026-12-26T00:00:00.000Z'),
+      authMethods: ['google'],
+    };
+    const database = makeDatabase([[account], [account]]);
+    authorize(database.db);
+    mocks.getActiveSubscriptionPlan.mockResolvedValue(null);
+    const params = { params: Promise.resolve({ id: targetId }) };
+
+    const included = await getAdminUser(
+      new Request(`http://localhost/api/admin/users/${targetId}?includeAuthMethods=1`),
+      params,
+    );
+    expect((await included.json()).user.authMethods).toEqual(['google']);
+    const excluded = await getAdminUser(
+      new Request(`http://localhost/api/admin/users/${targetId}?includeAuthMethods=0`, {
+        headers: { 'x-lst-include-auth-methods': '1' },
+      }),
+      params,
+    );
+    expect((await excluded.json()).user).not.toHaveProperty('authMethods');
+    const invalid = await getAdminUser(
+      new Request(`http://localhost/api/admin/users/${targetId}?includeAuthMethods=true`),
+      params,
+    );
+    expect(invalid.status).toBe(400);
+    expect(database.db.select).toHaveBeenCalledTimes(2);
+  });
+
   it('requires users.read for account details and the account list', async () => {
     const database = makeDatabase([]);
     mocks.requireAdminApiPermission.mockResolvedValue({
@@ -191,12 +253,148 @@ describe('admin user API', () => {
       ],
       totalCount: 28,
       canAssignRole: false,
+      canManageAccount: false,
     });
     expect(database.builders[1].limit).toHaveBeenCalledWith(25);
     expect(database.builders[1].offset).toHaveBeenCalledWith(25);
     expect(database.whereConditions).toHaveLength(2);
     expect(database.whereConditions[0]).toBe(database.whereConditions[1]);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
+  });
+
+  it('returns account-management capability only when the actor has user.manage', async () => {
+    const database = makeDatabase([[{ totalCount: 0 }], []]);
+    authorize(database.db, new Set(['users.read', 'user.manage']));
+
+    const response = await getAdminUsers(new Request('http://localhost/api/admin/users'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ canAssignRole: false, canManageAccount: true });
+  });
+
+  it('only returns account status to clients that opt in and preserves the strict legacy user shape', async () => {
+    const row = {
+      id: targetId,
+      name: 'Synthetic account',
+      email: 'account@example.test',
+      roleName: null,
+      roleId: null,
+      status: 'locked',
+    };
+    const database = makeDatabase([[{ totalCount: 1 }], [row], [{ totalCount: 1 }], [row]]);
+    authorize(database.db);
+    const request = (includeStatus: boolean) =>
+      new Request('http://localhost/api/admin/users', {
+        method: 'POST',
+        headers: includeStatus ? { 'x-lst-include-user-status': '1' } : {},
+        body: JSON.stringify({}),
+      });
+
+    const legacy = await searchAdminUsers(request(false));
+    const legacyBody = await legacy.json();
+    expect(legacy.status).toBe(200);
+    expect(legacyBody.users[0]).not.toHaveProperty('status');
+    expect(
+      AdminUserSummarySchema.omit({ status: true, authMethods: true }).safeParse(legacyBody.users[0]).success,
+    ).toBe(true);
+
+    const optedIn = await searchAdminUsers(request(true));
+    expect(optedIn.status).toBe(200);
+    expect((await optedIn.json()).users[0].status).toBe('locked');
+  });
+
+  it('rejects invalid status preference before querying', async () => {
+    const database = makeDatabase([]);
+    authorize(database.db);
+    const response = await searchAdminUsers(
+      new Request('http://localhost/api/admin/users', {
+        method: 'POST',
+        headers: { 'x-lst-include-user-status': 'invalid' },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(database.db.select).not.toHaveBeenCalled();
+  });
+
+  it('only returns linked methods when separately requested and rejects invalid preferences', async () => {
+    const row = {
+      id: targetId,
+      name: 'Synthetic account',
+      email: 'account@example.test',
+      roleName: null,
+      roleId: null,
+      status: 'active',
+      authMethods: ['google', 'password'],
+    };
+    const database = makeDatabase([[{ totalCount: 1 }], [row], [{ totalCount: 1 }], [row]]);
+    authorize(database.db);
+    const request = (headers: Record<string, string>) =>
+      new Request('http://localhost/api/admin/users', { method: 'POST', headers, body: JSON.stringify({}) });
+
+    const existing = await searchAdminUsers(request({ 'x-lst-include-user-status': '1' }));
+    const existingUser = (await existing.json()).users[0];
+    expect(existingUser).not.toHaveProperty('authMethods');
+    expect(AdminUserSummarySchema.omit({ authMethods: true }).safeParse(existingUser).success).toBe(true);
+    const optedIn = await searchAdminUsers(request({ 'x-lst-include-auth-methods': '1' }));
+    expect((await optedIn.json()).users[0].authMethods).toEqual(['google', 'password']);
+    const invalid = await searchAdminUsers(request({ 'x-lst-include-auth-methods': 'true' }));
+    const invalidDetail = await getAdminUser(
+      new Request(`http://localhost/api/admin/users/${targetId}`, {
+        headers: { 'x-lst-include-auth-methods': 'true' },
+      }),
+      { params: Promise.resolve({ id: targetId }) },
+    );
+    expect(invalid.status).toBe(400);
+    expect(invalidDetail.status).toBe(400);
+    expect(database.db.select).toHaveBeenCalledTimes(4);
+  });
+
+  it('uses list body preferences ahead of legacy headers and rejects non-boolean flags', async () => {
+    const row = {
+      id: targetId,
+      name: 'Synthetic account',
+      email: 'account@example.test',
+      roleName: null,
+      roleId: null,
+      status: 'locked',
+      authMethods: ['google'],
+    };
+    const database = makeDatabase([[{ totalCount: 1 }], [row], [{ totalCount: 1 }], [row]]);
+    authorize(database.db);
+    const request = (body: object, headers: Record<string, string> = {}) =>
+      new Request('http://localhost/api/admin/users', { method: 'POST', headers, body: JSON.stringify(body) });
+
+    const included = await searchAdminUsers(request({ includeStatus: true, includeAuthMethods: true }));
+    expect((await included.json()).users[0]).toMatchObject({ status: 'locked', authMethods: ['google'] });
+    const excluded = await searchAdminUsers(
+      request(
+        { includeStatus: false, includeAuthMethods: false },
+        { 'x-lst-include-user-status': '1', 'x-lst-include-auth-methods': '1' },
+      ),
+    );
+    const excludedUser = (await excluded.json()).users[0];
+    expect(excludedUser).not.toHaveProperty('status');
+    expect(excludedUser).not.toHaveProperty('authMethods');
+    const invalid = await searchAdminUsers(request({ includeStatus: 'true' }));
+    expect(invalid.status).toBe(400);
+    expect(database.db.select).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not imply Google for an unnamed user without a linked provider', async () => {
+    const database = makeDatabase([
+      [{ totalCount: 1 }],
+      [{ id: targetId, name: null, email: 'account@example.test', roleName: null, roleId: null, authMethods: [] }],
+    ]);
+    authorize(database.db);
+    const response = await searchAdminUsers(
+      new Request('http://localhost/api/admin/users', {
+        method: 'POST',
+        headers: { 'x-lst-include-auth-methods': '1' },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect((await response.json()).users[0]).toMatchObject({ name: 'Người dùng', authMethods: [] });
   });
 
   it('requires users.read before searching accounts', async () => {

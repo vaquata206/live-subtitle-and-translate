@@ -4,6 +4,9 @@ import {
   AdminUserAccountStateResponseSchema,
   AdminUserDetailResponseSchema,
   AdminUserIdParamsSchema,
+  AdminUserDetailQuerySchema,
+  AdminAuthMethodsPreferenceSchema,
+  AdminAuthMethodsSchema,
   UserIdParamsSchema,
 } from '@lst/protocol/auth';
 import { NextResponse } from 'next/server';
@@ -15,24 +18,33 @@ import {
 } from '../../../../../lib/auth/account-management';
 import { withWebAuth } from '../../../../../lib/auth/api-middleware';
 import { getActiveSubscriptionPlan } from '../../../../../lib/subscriptions';
+import { authMethodsSql } from '../auth-methods';
 
 const { auditLogs, deviceRefreshTokens, deviceTokens, users, webSessions } = schema;
 
 /**
  * Purpose: return the allowlisted detail view for one account to an authorized administrator.
- * Inputs: authenticated actor and the user ID parsed by withWebAuth.
+ * Inputs: authenticated actor, parsed user ID, and optional linked sign-in method preference.
  * Output: an AdminUserDetailResponseSchema response or an explicit validation/not-found error.
  * Errors: unauthorized, forbidden, invalid_input, not_found, or propagated database failures.
- * Side effects: reads user, role, and active-subscription data; it does not mutate records.
+ * Side effects: reads user, role, linked sign-in methods, and active-subscription data; it does not mutate records.
  * Constraints: withWebAuth requires users.read and validates the route parameter before this handler runs.
  */
 export const GET = withWebAuth(
   {
     permission: 'users.read',
     params: UserIdParamsSchema,
-    order: ['permission', 'params'],
+    query: AdminUserDetailQuerySchema,
+    order: ['permission', 'params', 'query'],
   },
-  async (_request, _actor, { admin: auth, params }) => {
+  async (request, _actor, { admin: auth, params, query }) => {
+    const preference = AdminAuthMethodsPreferenceSchema.safeParse(
+      request.headers.get('x-lst-include-auth-methods') ?? undefined,
+    );
+    if (!preference.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
+    // A query preference takes precedence over the legacy header during the transition.
+    const includeAuthMethods =
+      query.includeAuthMethods === undefined ? preference.data === '1' : query.includeAuthMethods === '1';
     const [account] = await auth.db
       .select({
         name: schema.users.name,
@@ -41,6 +53,7 @@ export const GET = withWebAuth(
         legacyRole: schema.users.role,
         status: schema.users.accountStatus,
         createdAt: schema.users.createdAt,
+        ...(includeAuthMethods ? { authMethods: authMethodsSql } : {}),
       })
       .from(schema.users)
       .leftJoin(schema.roles, eq(schema.users.roleId, schema.roles.id))
@@ -58,9 +71,10 @@ export const GET = withWebAuth(
         plan: plan?.name ?? null,
         status: account.status,
         createdAt: account.createdAt.toISOString(),
+        ...(includeAuthMethods ? { authMethods: AdminAuthMethodsSchema.parse(account.authMethods) } : {}),
       },
     });
-    return NextResponse.json(response);
+    return NextResponse.json(response, { headers: { 'Cache-Control': 'private, no-store' } });
   },
 );
 

@@ -16,6 +16,14 @@ type RoleListProps = {
   onDelete: (role: AdminRole) => void;
 };
 
+/**
+ * Purpose: display and filter manageable roles with edit and deletion actions.
+ * Inputs: roles, permission and deletion state, and edit/delete callbacks.
+ * Output: the filtered role list or an explicit permission/empty state.
+ * Errors: none.
+ * Side effects: updates the local filter and delegates role actions to the caller.
+ * Constraints: system roles cannot be deleted and the administrator role cannot be edited.
+ */
 export function RoleList({ roles, canManageRoles, deletingRoleId, onEdit, onDelete }: RoleListProps) {
   const [search, setSearch] = useState('');
   const filteredRoles = filterRoles(roles, search);
@@ -25,7 +33,7 @@ export function RoleList({ roles, canManageRoles, deletingRoleId, onEdit, onDele
       <div className={styles.emptyState}>
         <ShieldCheck size={24} aria-hidden="true" />
         <h2>Chưa có quyền quản lý vai trò</h2>
-        <p>Tài khoản của bạn không thể xem hoặc thay đổi danh sách vai trò.</p>
+        <p>Bạn không thể xem hoặc thay đổi danh sách vai trò.</p>
       </div>
     );
   }

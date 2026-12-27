@@ -135,6 +135,14 @@
   display: block;
 }
 
+.userManagementLayout {
+  padding: 0;
+}
+
+.usersListColumn {
+  min-width: 0;
+}
+
 .toolbar {
   display: flex;
   height: 4.25rem;
@@ -180,6 +188,11 @@
   font-size: 0.875rem;
 }
 
+.searchField input:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
 .roleList,
 .userList {
   display: grid;
@@ -203,8 +216,10 @@
 }
 
 .userRow {
-  height: auto;
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) auto;
   min-height: 4.75rem;
+  height: auto;
 }
 
 .roleRow:hover,
@@ -255,7 +270,7 @@
 }
 
 .roleInfo h3,
-.userInfo h3 {
+.userInfo [role='heading'] {
   margin: 0;
   overflow: hidden;
   font-size: 0.925rem;
@@ -264,14 +279,61 @@
 }
 
 .roleInfo p,
-.userInfo p {
+.userInfo > span {
+  display: block;
   margin-top: 0.25rem;
   color: var(--muted-foreground);
   font-size: 0.75rem;
 }
 
-.userInfo p {
+.userInfo > span {
   overflow-wrap: anywhere;
+}
+
+.userSelection {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: flex;
+  min-width: 0;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0 14.25rem 0 1rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.userSelection:hover,
+.userSelection[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--primary) 6%, var(--card));
+  color: var(--primary);
+}
+
+.userSelection:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+.userSelection:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.userSelection .userInfo {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.userSelection .userInfo > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rowActions {
@@ -281,9 +343,15 @@
 }
 
 .roleSelect {
+  position: relative;
+  z-index: 1;
   display: grid;
+  grid-column: 2;
   min-width: 12.5rem;
   gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 0.5rem;
+  background: var(--card);
   color: var(--muted-foreground);
   font-size: 0.75rem;
 }
@@ -399,6 +467,64 @@
   font-size: 0.875rem;
 }
 
+.accountPanel {
+  display: grid;
+  min-width: 0;
+  gap: 1rem;
+}
+
+.accountPanel h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.accountPanelHeader {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-right: 2rem;
+}
+
+.accountPanelHeader p {
+  margin-top: 0.25rem;
+  color: var(--muted-foreground);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.accountDetails {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.accountDetails > div {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.accountDetails dt {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.accountDetails dd {
+  margin: 0;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.accountActions {
+  display: grid;
+  gap: 0.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
 .alert,
 .notice,
 .inlineNotice {
@@ -436,66 +562,6 @@
   background: var(--card);
   color: var(--foreground);
   box-shadow: 0 24px 80px -32px rgba(0, 0, 0, 0.45);
-}
-
-.confirmDialog {
-  width: min(28rem, calc(100vw - 2rem));
-  max-height: calc(100dvh - 2rem);
-  gap: 0;
-  padding: 0;
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--card);
-  color: var(--foreground);
-  box-shadow: 0 24px 80px -32px rgba(0, 0, 0, 0.45);
-}
-
-.confirmBody {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 0.25rem 0.75rem;
-  padding: 1.25rem;
-  text-align: left;
-}
-
-.confirmIcon {
-  display: grid;
-  width: 2.5rem;
-  height: 2.5rem;
-  grid-column: 1;
-  grid-row: 1 / span 2;
-  align-self: start;
-  margin: 0;
-  place-items: center;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--destructive) 12%, var(--card));
-  color: var(--destructive);
-}
-
-.confirmBody h2,
-.confirmBody p {
-  grid-column: 2;
-  overflow-wrap: anywhere;
-}
-
-.confirmBody h2 {
-  margin: 0;
-  font-size: 1.125rem;
-}
-
-.confirmBody p {
-  color: var(--muted-foreground);
-  font-size: 0.875rem;
-  line-height: 1.5;
-}
-
-.confirmFooter {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.5rem;
-  padding: 1rem 1.25rem;
-  border-top: 1px solid var(--border);
 }
 
 .dialogForm {
@@ -655,6 +721,20 @@
     grid-template-columns: auto minmax(0, 1fr);
   }
 
+  .userRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .userAccountRow {
+    padding-top: 4.75rem;
+  }
+
+  .userSelection {
+    bottom: auto;
+    height: 4.75rem;
+    padding: 0 1rem;
+  }
+
   .rowActions,
   .roleSelect {
     grid-column: 2;
@@ -662,6 +742,7 @@
 
   .roleSelect {
     width: 100%;
+    grid-column: 1;
   }
 
   .roleSelect select {
