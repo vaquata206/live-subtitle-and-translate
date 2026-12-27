@@ -19,18 +19,20 @@ vi.mock('../../src/lib/auth/admin-api', () => ({
 }));
 
 import { POST } from '../../src/app/api/admin/users/route';
+import { GET as getAdminUser } from '../../src/app/api/admin/users/[id]/route';
 
-function searchUsers(search: string, offset = 0, limit = 25) {
+function searchUsers(search: string, offset = 0, limit = 25, includeAuthMethods = false) {
   return POST(
     new Request('http://localhost/api/admin/users', {
       method: 'POST',
-      body: JSON.stringify({ search, offset, limit }),
+      body: JSON.stringify({ search, offset, limit, includeAuthMethods }),
     }),
   );
 }
 
 describe('admin user search (PostgreSQL)', () => {
   let temporary: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
+  const passwordUserId = randomUUID();
   beforeAll(async () => {
     temporary = await createTemporaryDatabase();
     await migrateTemporaryDatabase(temporary.url);
@@ -47,13 +49,19 @@ describe('admin user search (PostgreSQL)', () => {
         createdAt: new Date('2026-01-01T00:00:00Z'),
       },
       {
-        id: randomUUID(),
+        id: passwordUserId,
         name: 'Synthetic Beta',
         email: 'search-two@example.test',
         roleId,
+        passwordHash: 'synthetic-hash',
         createdAt: new Date('2026-01-02T00:00:00Z'),
       },
       { id: randomUUID(), name: 'Synthetic Deleted', email: 'search-deleted@example.test', accountStatus: 'deleted' },
+    ]);
+    await state.db.insert(schema.accounts).values([
+      { userId: state.actorId, type: 'oauth', provider: 'google', providerAccountId: 'synthetic-google' },
+      { userId: state.actorId, type: 'oauth', provider: 'github', providerAccountId: 'synthetic-github' },
+      { userId: state.actorId, type: 'oauth', provider: 'google', providerAccountId: 'synthetic-google-2' },
     ]);
   });
   afterAll(async () => {
@@ -78,5 +86,19 @@ describe('admin user search (PostgreSQL)', () => {
     expect((await (await searchUsers('beta')).json()).totalCount).toBe(1);
     expect((await (await searchUsers('operator')).json()).totalCount).toBe(2);
     expect((await (await searchUsers('%')).json()).totalCount).toBe(0);
+  });
+
+  it('returns distinct linked providers and password presence consistently in list and detail', async () => {
+    const list = await (await searchUsers('search-', 0, 25, true)).json();
+    expect(list.users.map((user: { authMethods: string[] }) => user.authMethods)).toEqual([
+      ['github', 'google'],
+      ['password'],
+    ]);
+    const response = await getAdminUser(
+      new Request(`http://localhost/api/admin/users/${state.actorId}?includeAuthMethods=1`),
+      { params: Promise.resolve({ id: state.actorId }) },
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).user.authMethods).toEqual(['github', 'google']);
   });
 });

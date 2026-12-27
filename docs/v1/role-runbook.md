@@ -82,3 +82,24 @@ Khi rollout, deploy enforcement cho web và realtime trước khi bật quản l
 Trước rollout, kiểm tra lock ordering dùng chung với gán role: system-admin rows theo ID tăng dần, target user, sau đó session rows theo thứ tự bảng đã nêu trong API spec. Guard đếm system admin đang `active` theo effective role source hiện hành (`users.role`, hoặc `roles.key` khi `AUTH_ROLE_ID_READ_ENABLED=true`). Xác minh cả hai chế độ role-read và race giữa lock/delete với role demotion trên PostgreSQL thật; mutation từ chối nếu còn một admin active cuối cùng hoặc role mapping không thể xác định an toàn.
 
 Rollback phải giữ nguyên `locked`/`deleted`, audit và dấu revoke; không chạy code cũ bỏ qua account state, không mở khóa tự động và không khôi phục session. Nếu chưa có phiên bản tương thích, tắt các endpoint/luồng cấp session thay vì làm yếu enforcement.
+
+## Nghiệm thu rollout và rollback (issue #10)
+
+Thực hiện theo thứ tự sau trong môi trường cô lập trước khi bật luồng quản trị tài khoản:
+
+1. Tạo và xác minh PostgreSQL backup; chỉ áp migration additive đã được duyệt, không chạy down migration.
+2. Deploy web và realtime có enforcement trạng thái tài khoản cho đăng nhập, cấp/kiểm tra session và publisher reconnect. Chưa bật thao tác quản trị nếu một trong hai service còn chạy bản không enforce trạng thái.
+3. Với dữ liệu tổng hợp trên PostgreSQL test được guard, xác minh account lock/delete từ chối session web/extension cũ, unlock chỉ cho phép session mới, dữ liệu meeting được giữ lại, deleted account vắng khỏi danh sách thông thường, hai chế độ đọc role bảo vệ admin cuối cùng và publisher protocol 1–2/3+ giữ đúng semantics.
+4. Chạy browser/axe trên trang quản trị ở desktop và mobile; chỉ bật quyền `user.manage` sau khi các kiểm tra cần thiết đạt hoặc đã ghi rõ kiểm tra nào không thể chạy.
+
+Với PostgreSQL cục bộ, các lệnh dùng `.env.test.local`; helper chỉ chấp nhận database test trên loopback có tên bắt đầu bằng `test`:
+
+```sh
+corepack pnpm --filter @lst/web test:integration:local
+corepack pnpm --filter @lst/realtime test:integration:local
+corepack pnpm --filter @lst/web test:e2e:app:local
+```
+
+Với Neon, thay `:local` bằng `:neon` cho từng lệnh; chỉ dùng branch test tường minh, direct endpoint và branch ID khác production branch. Không trỏ test hoặc lệnh reset schema vào production.
+
+Khi rollback ứng dụng, chỉ chọn phiên bản vẫn enforce `locked`/`deleted` trên mọi đường auth liên quan. Nếu chưa có phiên bản tương thích, tắt cấp session/auth và thao tác quản trị cho tới khi có bản phù hợp. Giữ nguyên account state, permission grants, audit và dấu revoke; không tự chuyển state về `active`, không bỏ dấu revoke, không chạy down migration và không dùng bản backup cũ để ghi đè các thay đổi sau backup mà chưa đối soát.

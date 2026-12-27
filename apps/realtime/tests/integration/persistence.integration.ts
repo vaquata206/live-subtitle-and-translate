@@ -184,4 +184,98 @@ describe('realtime PostgreSQL persistence', () => {
     ).rejects.toThrow();
     expect(await db.select().from(schema.segments).where(eq(schema.segments.meetingId, meetingId))).toHaveLength(3);
   });
+
+  it('rechecks revoked account sessions for protocol 1–2 but keeps protocol 3+ connection authorization', async () => {
+    const userId = randomUUID();
+    const deviceId = randomUUID();
+    const token = randomUUID();
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const legacyMeetingId = randomUUID();
+    const currentMeetingId = randomUUID();
+    const [adminRole] = await db
+      .select({ id: schema.roles.id })
+      .from(schema.roles)
+      .where(eq(schema.roles.key, 'admin'));
+    if (!adminRole) throw new Error('Admin role fixture is missing');
+
+    await db.insert(schema.users).values({
+      id: userId,
+      email: `${userId}@example.test`,
+      role: 'admin',
+      roleId: adminRole.id,
+    });
+    await db.insert(schema.deviceTokens).values({
+      id: deviceId,
+      userId,
+      deviceName: 'Synthetic device',
+      refreshHash: randomUUID(),
+    });
+    await db.insert(schema.deviceRefreshTokens).values({
+      deviceTokenId: deviceId,
+      tokenHash,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await db.insert(schema.meetings).values([
+      { id: legacyMeetingId, ownerId: userId, title: 'Synthetic legacy meeting', startedAt: new Date() },
+      { id: currentMeetingId, ownerId: userId, title: 'Synthetic current meeting', startedAt: new Date() },
+    ]);
+    await db.insert(schema.meetingShares).values([
+      { meetingId: legacyMeetingId, slug: randomUUID() },
+      { meetingId: currentMeetingId, slug: randomUUID() },
+    ]);
+
+    const deps = createRealtimeDeps(db);
+    const principal = await deps.authenticate(token);
+    expect(principal).not.toBeNull();
+    if (!principal) throw new Error('Synthetic publisher authentication failed');
+
+    const legacySession = await deps.openSession(principal, {
+      type: 'hello',
+      protocol: 2,
+      clientVersion: 'test',
+      token,
+      meetingId: legacyMeetingId,
+    });
+    const currentSession = await deps.openSession(principal, {
+      type: 'hello',
+      protocol: PROTOCOL_VERSION,
+      clientVersion: 'test',
+      token,
+      meetingId: currentMeetingId,
+    });
+    await db.update(schema.users).set({ accountStatus: 'locked' }).where(eq(schema.users.id, userId));
+    await db.update(schema.deviceTokens).set({ revokedAt: new Date() }).where(eq(schema.deviceTokens.id, deviceId));
+    await db
+      .update(schema.deviceRefreshTokens)
+      .set({ revokedAt: new Date() })
+      .where(eq(schema.deviceRefreshTokens.deviceTokenId, deviceId));
+
+    expect(await deps.authenticate(token)).toBeNull();
+    await expect(deps.validateSession(legacySession)).rejects.toThrow();
+    await expect(
+      deps.handleEvents(legacySession, [
+        {
+          type: 'segment.final',
+          seq: 1,
+          segment: { id: 'legacy-after-lock', speaker: null, text: 'Synthetic legacy content', start: 0, end: 1 },
+        },
+      ]),
+    ).rejects.toThrow();
+
+    await expect(deps.validateSession(currentSession)).resolves.toBeUndefined();
+    await deps.handleEvents(currentSession, [
+      {
+        type: 'segment.final',
+        seq: 1,
+        segment: { id: 'current-after-lock', speaker: null, text: 'Synthetic current content', start: 0, end: 1 },
+      },
+    ]);
+
+    expect(await db.select().from(schema.segments).where(eq(schema.segments.meetingId, legacyMeetingId))).toHaveLength(
+      0,
+    );
+    expect(await db.select().from(schema.segments).where(eq(schema.segments.meetingId, currentMeetingId))).toHaveLength(
+      1,
+    );
+  });
 });

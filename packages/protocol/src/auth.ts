@@ -214,7 +214,19 @@ export const AdminUsersQuerySchema = z
 
 export const AdminUsersSearchSchema = AdminUsersQuerySchema.extend({
   search: z.string().trim().max(254).default(''),
+  includeStatus: z.boolean().optional(),
+  includeAuthMethods: z.boolean().optional(),
 });
+
+export const AdminUsersStatusPreferenceSchema = z.literal('1').optional();
+export const AdminAuthMethodsPreferenceSchema = z.literal('1').optional();
+export const AdminUserDetailQuerySchema = z
+  .object({
+    includeAuthMethods: z.enum(['0', '1']).optional(),
+  })
+  .strict();
+
+export const AdminAuthMethodsSchema = z.array(z.string().min(1));
 
 export const AdminUserSummarySchema = z
   .object({
@@ -224,6 +236,8 @@ export const AdminUserSummarySchema = z
     roleId: z.uuid().nullable(),
     roleName: z.string().nullable(),
     isCurrentUser: z.boolean(),
+    status: z.enum(['active', 'locked', 'deleted']).optional(),
+    authMethods: AdminAuthMethodsSchema.optional(),
   })
   .strict();
 
@@ -232,6 +246,7 @@ export const AdminUsersResponseSchema = z
     users: z.array(AdminUserSummarySchema),
     totalCount: z.number().int().nonnegative(),
     canAssignRole: z.boolean(),
+    canManageAccount: z.boolean().default(false),
   })
   .strict();
 
@@ -245,6 +260,7 @@ export const AdminUserDetailSchema = z
     plan: z.string().min(1).nullable(),
     status: z.enum(['active', 'locked', 'deleted']),
     createdAt: z.iso.datetime(),
+    authMethods: AdminAuthMethodsSchema.optional(),
   })
   .strict();
 

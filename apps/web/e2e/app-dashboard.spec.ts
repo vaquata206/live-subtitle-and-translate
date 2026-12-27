@@ -77,6 +77,7 @@ test.describe('PR7 app dashboard and shell', () => {
             ],
             totalCount: 1,
             canAssignRole: false,
+            canManageAccount: false,
           },
         });
         return;
@@ -90,6 +91,8 @@ test.describe('PR7 app dashboard and shell', () => {
               roleId: null,
               roleName: null,
               isCurrentUser: false,
+              status: index === 0 ? 'locked' : 'active',
+              authMethods: index === 0 ? ['google'] : ['password'],
             }))
           : [
               {
@@ -101,15 +104,26 @@ test.describe('PR7 app dashboard and shell', () => {
                 isCurrentUser: false,
               },
             ];
-      await route.fulfill({ json: { users, totalCount: 26, canAssignRole: false } });
+      await route.fulfill({
+        json: { users, totalCount: 26, canAssignRole: false, canManageAccount: false },
+      });
     });
 
     await page.goto('/app/admin/roles');
     await page.getByRole('tab', { name: /Người dùng/ }).click();
     await expect(page.getByRole('button', { name: 'Trang sau' })).toBeEnabled();
+    const firstUser = page.getByRole('button', { name: /^Xem chi tiết Synthetic user 1 user1@/ });
+    const secondUser = page.getByRole('button', { name: /^Xem chi tiết Synthetic user 2 user2@/ });
+    await expect(firstUser).toHaveAccessibleName(/Google Đã khóa$/);
+    await expect(secondUser).toHaveAccessibleName(/Đang hoạt động$/);
+    await expect(firstUser.getByText('Google', { exact: true })).toBeVisible();
+    await expect(secondUser.getByText('Google', { exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Trang sau' }).click();
 
     await expect(page.getByRole('heading', { name: 'Synthetic user 26' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Xem chi tiết Synthetic user 26' })).toHaveAccessibleName(
+      /Không rõ trạng thái$/,
+    );
     await expect(page.getByText('Trang 2 / 2', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Trang trước' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Trang sau' })).toBeDisabled();
@@ -128,6 +142,361 @@ test.describe('PR7 app dashboard and shell', () => {
       .include('nav[aria-label="Phân trang người dùng"]')
       .analyze();
     expect(mobileAccessibility.violations).toEqual([]);
+  });
+
+  test('user list shows accessible skeletons on initial load and retains rows during refresh', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
+    await page.setViewportSize({ width: 390, height: 760 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.route('**/api/admin/roles', async (route) => {
+      await route.fulfill({ json: { roles: [], permissionCatalog: {} } });
+    });
+    await page.route('**/api/admin/roles/assignable', async (route) => {
+      await route.fulfill({ json: { roles: [] } });
+    });
+    let releaseInitial = () => {};
+    let releaseRefresh = () => {};
+    const initialRequest = new Promise<void>((resolve) => {
+      releaseInitial = resolve;
+    });
+    const refreshRequest = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    await page.route('**/api/admin/users**', async (route) => {
+      const { search } = route.request().postDataJSON() as { search: string };
+      await (search ? refreshRequest : initialRequest);
+      await route.fulfill({
+        json: {
+          users: [
+            {
+              id: '00000000-0000-4000-8000-000000000030',
+              name: 'Synthetic loading account',
+              email: 'loading@example.test',
+              roleId: null,
+              roleName: null,
+              isCurrentUser: false,
+            },
+          ],
+          totalCount: 1,
+          canAssignRole: false,
+          canManageAccount: false,
+        },
+      });
+    });
+
+    await page.goto('/app/admin/roles');
+    await page.getByRole('tab', { name: /Người dùng/ }).click();
+    const status = page.getByRole('status').filter({ hasText: 'Đang tải danh sách người dùng' });
+    const skeletons = page.locator('[aria-label="Danh sách người dùng"] [data-slot="skeleton"]');
+    await expect(status).toHaveText('Đang tải danh sách người dùng');
+    await expect(skeletons.first()).toBeVisible();
+    await expect(skeletons.first()).toHaveCSS('animation-name', 'none');
+    await expect(page.getByRole('heading', { name: 'Không tìm thấy người dùng' })).toHaveCount(0);
+    const accessibility = await new AxeBuilder({ page }).include('[aria-label="Danh sách người dùng"]').analyze();
+    expect(accessibility.violations).toEqual([]);
+
+    releaseInitial();
+    await expect(page.getByRole('button', { name: 'Xem chi tiết Synthetic loading account' })).toBeVisible();
+    await expect(skeletons).toHaveCount(0);
+    await page.getByLabel('Tìm người dùng').fill('loading');
+    await expect(status).toHaveText('Đang tải danh sách người dùng');
+    await expect(page.getByRole('button', { name: 'Xem chi tiết Synthetic loading account' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Trang sau' })).toBeDisabled();
+    releaseRefresh();
+    await expect(page.getByText('Trang 1 / 1')).toBeVisible();
+  });
+
+  test('admin selects account details by keyboard and manages account state responsively', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
+    const targetId = '00000000-0000-4000-8000-000000000027';
+    const actions: string[] = [];
+    let status: 'active' | 'locked' | 'deleted' = 'active';
+    let releaseDetail = () => {};
+    const detailReady = new Promise<void>((resolve) => {
+      releaseDetail = resolve;
+    });
+    let releaseFailedDeletion = () => {};
+    const failedDeletion = new Promise<void>((resolve) => {
+      releaseFailedDeletion = resolve;
+    });
+    await page.route('**/api/admin/roles', async (route) => {
+      await route.fulfill({ json: { roles: [], permissionCatalog: {} } });
+    });
+    await page.route('**/api/admin/roles/assignable', async (route) => {
+      await route.fulfill({ json: { roles: [] } });
+    });
+    await page.route('**/api/admin/users**', async (route) => {
+      const method = route.request().method();
+      if (method === 'PATCH') {
+        const { action } = route.request().postDataJSON() as { action: string };
+        actions.push(action);
+        if (action === 'lock' && actions.filter((entry) => entry === 'lock').length === 1) {
+          await route.fulfill({ status: 409, json: { error: 'last_admin_required' } });
+          return;
+        }
+        if (action === 'soft_delete' && actions.filter((entry) => entry === 'soft_delete').length === 1) {
+          await failedDeletion;
+          await route.fulfill({ status: 409, json: { error: 'last_admin_required' } });
+          return;
+        }
+        status = action === 'lock' ? 'locked' : action === 'unlock' ? 'active' : 'deleted';
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await route.fulfill({ json: { ok: true, changed: true } });
+        return;
+      }
+      if (method === 'GET') {
+        await detailReady;
+        await route.fulfill({
+          json: {
+            user: {
+              name: 'Synthetic account',
+              email: 'account@example.test',
+              role: 'Điều phối',
+              plan: null,
+              status,
+              createdAt: '2026-12-26T00:00:00.000Z',
+              authMethods: ['google', 'password'],
+            },
+          },
+        });
+        return;
+      }
+      const users =
+        status === 'deleted'
+          ? []
+          : [
+              {
+                id: targetId,
+                name: 'Synthetic account',
+                email: 'account@example.test',
+                roleId: null,
+                roleName: 'Điều phối',
+                isCurrentUser: false,
+                status,
+                authMethods: ['google'],
+              },
+            ];
+      await route.fulfill({
+        json: { users, totalCount: users.length, canAssignRole: false, canManageAccount: true },
+      });
+    });
+
+    await page.goto('/app/admin/roles');
+    await page.getByRole('tab', { name: /Người dùng/ }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const selectAccount = page.getByRole('button', { name: 'Xem chi tiết Synthetic account' });
+    await expect(selectAccount).toHaveAccessibleName(/Google Đang hoạt động$/);
+    await expect(page.locator('[class*="userManagementLayout"]')).toHaveCSS('padding', '0px');
+    const desktopRow = await selectAccount.boundingBox();
+    await selectAccount.focus();
+    await page.keyboard.press('Enter');
+    const panel = page.locator('section[aria-labelledby="account-detail-title"]');
+    const sheetPanel = page.locator('[data-slot="sheet-content"]');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(sheetPanel).toBeVisible();
+    await expect(sheetPanel.getByRole('status')).toHaveText('Đang tải chi tiết người dùng...');
+    await expect(panel.locator('[data-slot="skeleton"]').first()).toBeVisible();
+    releaseDetail();
+    await expect(panel.getByText('account@example.test')).toBeVisible();
+    await expect(panel.getByText('Chưa có gói đang hoạt động')).toBeVisible();
+    await expect(panel.getByText('Điều phối', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Google, Mật khẩu', { exact: true })).toBeVisible();
+    await expect(panel.locator('time')).toHaveAttribute('datetime', '2026-12-26T00:00:00.000Z');
+    await expect
+      .poll(async () => {
+        const statusBox = await panel.getByText('Đang hoạt động', { exact: true }).boundingBox();
+        const closeBox = await sheetPanel.getByRole('button', { name: 'Đóng' }).boundingBox();
+        return statusBox && closeBox ? closeBox.x - (statusBox.x + statusBox.width) : -1;
+      })
+      .toBeGreaterThanOrEqual(0);
+
+    const desktopPanel = await sheetPanel.boundingBox();
+    if (!desktopRow || !desktopPanel) throw new Error('The selected account or detail panel is not visible.');
+    expect(desktopPanel.x).toBeGreaterThan(desktopRow.x);
+    const desktopAccessibility = await new AxeBuilder({ page }).include('[data-slot="sheet-content"]').analyze();
+    expect(desktopAccessibility.violations).toEqual([]);
+
+    await page.setViewportSize({ width: 390, height: 760 });
+    const mobilePanel = await sheetPanel.boundingBox();
+    if (!mobilePanel) throw new Error('The mobile account detail panel is not visible.');
+    expect(mobilePanel.x + mobilePanel.width).toBeCloseTo(390, 0);
+    await expect
+      .poll(async () => {
+        const statusBox = await panel.getByText('Đang hoạt động', { exact: true }).boundingBox();
+        const closeBox = await sheetPanel.getByRole('button', { name: 'Đóng' }).boundingBox();
+        return statusBox && closeBox ? closeBox.x - (statusBox.x + statusBox.width) : -1;
+      })
+      .toBeGreaterThanOrEqual(0);
+    const mobileAccessibility = await new AxeBuilder({ page }).include('[data-slot="sheet-content"]').analyze();
+    expect(mobileAccessibility.violations).toEqual([]);
+    await expect(sheetPanel).toHaveCSS('animation-name', 'none');
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await selectAccount.click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(panel.getByText('account@example.test')).toBeVisible();
+
+    await panel.getByRole('button', { name: 'Khóa người dùng' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Hệ thống phải luôn còn ít nhất một quản trị viên.').first()).toBeVisible();
+    await selectAccount.click();
+    await panel.getByRole('button', { name: 'Khóa người dùng' }).click();
+    await expect(panel.getByText('Đã khóa', { exact: true })).toBeVisible();
+    await expect(page.locator(`[id="user-status-${targetId}"]`)).toHaveText('Đã khóa');
+    await expect(panel.getByRole('button', { name: 'Mở khóa' })).toBeVisible();
+    await panel.getByRole('button', { name: 'Mở khóa' }).click();
+    await expect(panel.getByText('Đang hoạt động', { exact: true })).toBeVisible();
+    await expect(page.locator(`[id="user-status-${targetId}"]`)).toHaveText('Đang hoạt động');
+
+    await panel.getByRole('button', { name: 'Xóa', exact: true }).click();
+    const confirmation = page.getByRole('alertdialog');
+    await expect(confirmation).toContainText('sẽ không thể đăng nhập');
+    await expect(confirmation).toContainText('Không thể khôi phục người dùng qua giao diện');
+    await expect(confirmation).not.toContainText(/xóa mềm|dữ liệu liên quan/i);
+    const confirmDelete = confirmation.getByRole('button', { name: 'Xóa người dùng' });
+    await confirmDelete.click();
+    await expect(confirmation.getByRole('button', { name: 'Đang xóa...' })).toBeDisabled();
+    await expect(confirmation.getByRole('button', { name: 'Hủy' })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(confirmation).toBeVisible();
+    releaseFailedDeletion();
+    await expect(confirmation).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Hệ thống phải luôn còn ít nhất một quản trị viên.').first()).toBeVisible();
+    await selectAccount.click();
+    await panel.getByRole('button', { name: 'Xóa', exact: true }).click();
+    await confirmDelete.click();
+    await expect(page.getByRole('heading', { name: 'Không tìm thấy người dùng' })).toBeVisible();
+    await expect(page.getByText('Đã xóa người dùng.')).toBeVisible();
+    await expect(page.getByRole('button', { name: /khôi phục/i })).toHaveCount(0);
+    expect(actions).toEqual(['lock', 'lock', 'unlock', 'soft_delete', 'soft_delete']);
+  });
+
+  test('account detail denial and missing management permission stay explicit', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
+    const targetId = '00000000-0000-4000-8000-000000000028';
+    let denyDetail = true;
+    await page.route('**/api/admin/roles', async (route) => {
+      await route.fulfill({ json: { roles: [], permissionCatalog: {} } });
+    });
+    await page.route('**/api/admin/roles/assignable', async (route) => {
+      await route.fulfill({ json: { roles: [] } });
+    });
+    await page.route('**/api/admin/users**', async (route) => {
+      if (route.request().method() === 'GET') {
+        if (denyDetail) {
+          await route.fulfill({ status: 403, json: { error: 'forbidden' } });
+          return;
+        }
+        await route.fulfill({
+          json: {
+            user: {
+              name: 'Synthetic denied account',
+              email: 'denied@example.test',
+              role: 'Người dùng',
+              plan: null,
+              status: 'active',
+              createdAt: '2026-12-26T00:00:00.000Z',
+            },
+          },
+        });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          users: [
+            {
+              id: targetId,
+              name: 'Synthetic denied account',
+              email: 'denied@example.test',
+              roleId: null,
+              roleName: 'Người dùng',
+              isCurrentUser: false,
+            },
+          ],
+          totalCount: 1,
+          canAssignRole: false,
+          canManageAccount: false,
+        },
+      });
+    });
+
+    await page.goto('/app/admin/roles');
+    await page.getByRole('tab', { name: /Người dùng/ }).click();
+    const userRowSelection = page.getByRole('button', { name: 'Xem chi tiết Synthetic denied account' });
+    const userRowBox = await userRowSelection.boundingBox();
+    const roleSelectorBox = await page.getByLabel('Vai trò của Synthetic denied account').boundingBox();
+    if (!userRowBox || !roleSelectorBox) throw new Error('The account row or role selector is not visible.');
+    await page.mouse.click(roleSelectorBox.x - 8, userRowBox.y + userRowBox.height / 2);
+    const panel = page.locator('section[aria-labelledby="account-detail-title"]');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Người dùng chưa được cấp quyền thực hiện thao tác này.')).toBeVisible();
+    denyDetail = false;
+    await userRowSelection.click();
+    await expect(panel.getByText('Bạn chưa có quyền quản lý trạng thái người dùng.')).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Khóa người dùng' })).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Xóa', exact: true })).toHaveCount(0);
+  });
+
+  test('current account controls explain and prevent self lock or deletion', async ({ page }) => {
+    await signIn(page, process.env.E2E_PR7_ADMIN_TOKEN);
+    const targetId = '00000000-0000-4000-8000-000000000029';
+    let mutationCount = 0;
+    await page.route('**/api/admin/roles', async (route) => {
+      await route.fulfill({ json: { roles: [], permissionCatalog: {} } });
+    });
+    await page.route('**/api/admin/roles/assignable', async (route) => {
+      await route.fulfill({ json: { roles: [] } });
+    });
+    await page.route('**/api/admin/users**', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          json: {
+            user: {
+              name: 'Synthetic current account',
+              email: 'current@example.test',
+              role: 'Quản trị viên',
+              plan: 'Synthetic plan',
+              status: 'active',
+              createdAt: '2026-12-26T00:00:00.000Z',
+            },
+          },
+        });
+        return;
+      }
+      if (route.request().method() === 'PATCH') mutationCount += 1;
+      await route.fulfill({
+        json: {
+          users: [
+            {
+              id: targetId,
+              name: 'Synthetic current account',
+              email: 'current@example.test',
+              roleId: null,
+              roleName: 'Quản trị viên',
+              isCurrentUser: true,
+            },
+          ],
+          totalCount: 1,
+          canAssignRole: false,
+          canManageAccount: true,
+        },
+      });
+    });
+
+    await page.goto('/app/admin/roles');
+    await page.getByRole('tab', { name: /Người dùng/ }).click();
+    await page.getByRole('button', { name: 'Xem chi tiết Synthetic current account' }).click();
+    const panel = page.locator('section[aria-labelledby="account-detail-title"]');
+    await expect(panel.getByText('Bạn không thể tự khóa hoặc xóa chính mình.')).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Khóa người dùng' })).toBeDisabled();
+    await expect(panel.getByRole('button', { name: 'Xóa', exact: true })).toBeDisabled();
+    expect(mutationCount).toBe(0);
+    const accessibility = await new AxeBuilder({ page })
+      .include('section[aria-labelledby="account-detail-title"]')
+      .analyze();
+    expect(accessibility.violations).toEqual([]);
   });
 
   test('role dialog keeps its actions visible while its permission list scrolls', async ({ page }) => {

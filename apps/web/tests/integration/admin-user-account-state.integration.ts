@@ -82,6 +82,7 @@ import { PATCH as assignRole } from '../../src/app/api/admin/users/[id]/role/rou
 describe('admin account state API (PostgreSQL)', () => {
   let temporary: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
   let roles!: { admin: string; user: string };
+  const createdAccountIds = new Set<string>();
 
   /**
    * Purpose: provision and migrate the isolated PostgreSQL database and resolve built-in roles.
@@ -120,14 +121,21 @@ describe('admin account state API (PostgreSQL)', () => {
     }
   });
   /**
-   * Purpose: restore process environment flags after every integration case.
+   * Purpose: restore flags and isolate final-admin scenarios between integration cases.
    * Inputs: none.
    * Output: none.
-   * Errors: none expected.
-   * Side effects: removes test overrides from process environment.
-   * Constraints: prevents role-read mode from leaking between cases.
+   * Errors: database cleanup failures fail the test.
+   * Side effects: removes test overrides and marks this case's synthetic accounts deleted.
+   * Constraints: preserves fixture rows while preventing active admin counts from leaking across cases.
    */
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    for (const id of createdAccountIds) {
+      await state.db!.update(schema.users).set({ accountStatus: 'deleted' }).where(eq(schema.users.id, id));
+    }
+    createdAccountIds.clear();
+    state.actorId = '';
+  });
 
   /**
    * Purpose: insert one synthetic user with a selected persisted role and account state.
@@ -147,6 +155,7 @@ describe('admin account state API (PostgreSQL)', () => {
       roleId,
       accountStatus: accountStatus as 'active' | 'locked' | 'deleted',
     });
+    createdAccountIds.add(id);
     return id;
   }
 
