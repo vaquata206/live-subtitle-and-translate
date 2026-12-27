@@ -214,10 +214,17 @@ export const AdminUsersQuerySchema = z
 
 export const AdminUsersSearchSchema = AdminUsersQuerySchema.extend({
   search: z.string().trim().max(254).default(''),
+  includeStatus: z.boolean().optional(),
+  includeAuthMethods: z.boolean().optional(),
 });
 
 export const AdminUsersStatusPreferenceSchema = z.literal('1').optional();
 export const AdminAuthMethodsPreferenceSchema = z.literal('1').optional();
+export const AdminUserDetailQuerySchema = z
+  .object({
+    includeAuthMethods: z.enum(['0', '1']).optional(),
+  })
+  .strict();
 
 export const AdminAuthMethodsSchema = z.array(z.string().min(1));
 

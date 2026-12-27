@@ -100,9 +100,11 @@ describe('shared JSON API client', () => {
       canManageAccount: false,
     });
     expect(fetch.mock.calls[0][1].body).toBe(JSON.stringify({ name: 'Synthetic', permissions: [] }));
-    expect(fetch.mock.calls[1][1].body).toBe(JSON.stringify({ limit: 25, offset: 25, search: 'synthetic' }));
-    expect(new Headers(fetch.mock.calls[1][1].headers).get('x-lst-include-user-status')).toBe('1');
-    expect(new Headers(fetch.mock.calls[1][1].headers).get('x-lst-include-auth-methods')).toBe('1');
+    expect(fetch.mock.calls[1][1].body).toBe(
+      JSON.stringify({ limit: 25, offset: 25, search: 'synthetic', includeStatus: true, includeAuthMethods: true }),
+    );
+    expect(new Headers(fetch.mock.calls[1][1].headers).get('x-lst-include-user-status')).toBeNull();
+    expect(new Headers(fetch.mock.calls[1][1].headers).get('x-lst-include-auth-methods')).toBeNull();
     await expect(getAdminUsers(0, '')).rejects.toThrow();
   });
 
@@ -128,9 +130,9 @@ describe('shared JSON API client', () => {
     await expect(getAdminUserDetail(userId)).resolves.toMatchObject({ user: { status: 'active', plan: null } });
     await expect(updateAdminUserAccountState(userId, 'lock')).resolves.toEqual({ ok: true, changed: true });
 
-    expect(fetch.mock.calls[0][0]).toBe(`/api/admin/users/${userId}`);
+    expect(fetch.mock.calls[0][0]).toBe(`/api/admin/users/${userId}?includeAuthMethods=1`);
     expect(fetch.mock.calls[0][1]).toMatchObject({ cache: 'no-store' });
-    expect(new Headers(fetch.mock.calls[0][1].headers).get('x-lst-include-auth-methods')).toBe('1');
+    expect(new Headers(fetch.mock.calls[0][1].headers).get('x-lst-include-auth-methods')).toBeNull();
     expect(fetch.mock.calls[1][1]).toMatchObject({
       method: 'PATCH',
       body: JSON.stringify({ action: 'lock' }),

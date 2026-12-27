@@ -6,6 +6,7 @@ import {
   AdminUserIdParamsSchema,
   AssignRoleSchema,
   AdminUserDetailResponseSchema,
+  AdminUserDetailQuerySchema,
   AdminAuthMethodsPreferenceSchema,
   AdminUsersQuerySchema,
   AdminUsersResponseSchema,
@@ -72,6 +73,20 @@ describe('admin user account schemas', () => {
 });
 
 describe('role administration schemas', () => {
+  it('validates optional list body flags and the detail query preference strictly', () => {
+    expect(AdminUsersSearchSchema.parse({ includeStatus: true, includeAuthMethods: false })).toMatchObject({
+      includeStatus: true,
+      includeAuthMethods: false,
+    });
+    expect(AdminUsersSearchSchema.safeParse({ includeStatus: 'true' }).success).toBe(false);
+    expect(AdminUsersSearchSchema.safeParse({ includeAuthMethods: 1 }).success).toBe(false);
+    expect(AdminUserDetailQuerySchema.safeParse({}).success).toBe(true);
+    expect(AdminUserDetailQuerySchema.safeParse({ includeAuthMethods: '1' }).success).toBe(true);
+    expect(AdminUserDetailQuerySchema.safeParse({ includeAuthMethods: '0' }).success).toBe(true);
+    expect(AdminUserDetailQuerySchema.safeParse({ includeAuthMethods: 'true' }).success).toBe(false);
+    expect(AdminUserDetailQuerySchema.safeParse({ extra: '1' }).success).toBe(false);
+  });
+
   it('accepts linked methods only as optional string arrays and validates the opt-in', () => {
     const user = {
       name: 'Synthetic',

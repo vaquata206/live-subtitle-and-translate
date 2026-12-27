@@ -349,10 +349,12 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(panel.getByText('Đang hoạt động', { exact: true })).toBeVisible();
     await expect(page.locator(`[id="user-status-${targetId}"]`)).toHaveText('Đang hoạt động');
 
-    await panel.getByRole('button', { name: 'Xóa mềm' }).click();
+    await panel.getByRole('button', { name: 'Xóa', exact: true }).click();
     const confirmation = page.getByRole('alertdialog');
-    await expect(confirmation).toContainText('không có chức năng khôi phục');
-    const confirmDelete = confirmation.getByRole('button', { name: 'Xóa mềm người dùng' });
+    await expect(confirmation).toContainText('sẽ không thể đăng nhập');
+    await expect(confirmation).toContainText('Không thể khôi phục người dùng qua giao diện');
+    await expect(confirmation).not.toContainText(/xóa mềm|dữ liệu liên quan/i);
+    const confirmDelete = confirmation.getByRole('button', { name: 'Xóa người dùng' });
     await confirmDelete.click();
     await expect(confirmation.getByRole('button', { name: 'Đang xóa...' })).toBeDisabled();
     await expect(confirmation.getByRole('button', { name: 'Hủy' })).toBeDisabled();
@@ -363,9 +365,10 @@ test.describe('PR7 app dashboard and shell', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByText('Hệ thống phải luôn còn ít nhất một quản trị viên.').first()).toBeVisible();
     await selectAccount.click();
-    await panel.getByRole('button', { name: 'Xóa mềm' }).click();
+    await panel.getByRole('button', { name: 'Xóa', exact: true }).click();
     await confirmDelete.click();
     await expect(page.getByRole('heading', { name: 'Không tìm thấy người dùng' })).toBeVisible();
+    await expect(page.getByText('Đã xóa người dùng.')).toBeVisible();
     await expect(page.getByRole('button', { name: /khôi phục/i })).toHaveCount(0);
     expect(actions).toEqual(['lock', 'lock', 'unlock', 'soft_delete', 'soft_delete']);
   });
@@ -433,7 +436,7 @@ test.describe('PR7 app dashboard and shell', () => {
     await userRowSelection.click();
     await expect(panel.getByText('Bạn chưa có quyền quản lý trạng thái người dùng.')).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Khóa người dùng' })).toHaveCount(0);
-    await expect(panel.getByRole('button', { name: 'Xóa mềm' })).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Xóa', exact: true })).toHaveCount(0);
   });
 
   test('current account controls explain and prevent self lock or deletion', async ({ page }) => {
@@ -488,7 +491,7 @@ test.describe('PR7 app dashboard and shell', () => {
     const panel = page.locator('section[aria-labelledby="account-detail-title"]');
     await expect(panel.getByText('Bạn không thể tự khóa hoặc xóa chính mình.')).toBeVisible();
     await expect(panel.getByRole('button', { name: 'Khóa người dùng' })).toBeDisabled();
-    await expect(panel.getByRole('button', { name: 'Xóa mềm' })).toBeDisabled();
+    await expect(panel.getByRole('button', { name: 'Xóa', exact: true })).toBeDisabled();
     expect(mutationCount).toBe(0);
     const accessibility = await new AxeBuilder({ page })
       .include('section[aria-labelledby="account-detail-title"]')

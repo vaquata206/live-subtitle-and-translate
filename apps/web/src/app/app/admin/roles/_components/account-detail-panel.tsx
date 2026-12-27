@@ -151,7 +151,7 @@ export function AccountDetailPanel({
           )}
           <Button type="button" variant="destructive" disabled={actionLoading || isCurrentUser} onClick={onDelete}>
             <Trash2 size={16} aria-hidden="true" />
-            Xóa mềm
+            Xóa
           </Button>
         </div>
       )}
@@ -164,7 +164,7 @@ export function AccountDetailPanel({
 
       {user.status === 'deleted' && (
         <p className={styles.permissionNote} role="status">
-          Người dùng đã xóa mềm; giao diện không hỗ trợ khôi phục.
+          Người dùng đã bị xóa và không thể thay đổi trạng thái.
         </p>
       )}
     </section>

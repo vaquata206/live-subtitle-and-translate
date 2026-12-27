@@ -4,6 +4,7 @@ import {
   AdminUserAccountStateResponseSchema,
   AdminUserDetailResponseSchema,
   AdminUserIdParamsSchema,
+  AdminUserDetailQuerySchema,
   AdminAuthMethodsPreferenceSchema,
   AdminAuthMethodsSchema,
   UserIdParamsSchema,
@@ -33,13 +34,17 @@ export const GET = withWebAuth(
   {
     permission: 'users.read',
     params: UserIdParamsSchema,
-    order: ['permission', 'params'],
+    query: AdminUserDetailQuerySchema,
+    order: ['permission', 'params', 'query'],
   },
-  async (request, _actor, { admin: auth, params }) => {
+  async (request, _actor, { admin: auth, params, query }) => {
     const preference = AdminAuthMethodsPreferenceSchema.safeParse(
       request.headers.get('x-lst-include-auth-methods') ?? undefined,
     );
     if (!preference.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
+    // A query preference takes precedence over the legacy header during the transition.
+    const includeAuthMethods =
+      query.includeAuthMethods === undefined ? preference.data === '1' : query.includeAuthMethods === '1';
     const [account] = await auth.db
       .select({
         name: schema.users.name,
@@ -48,7 +53,7 @@ export const GET = withWebAuth(
         legacyRole: schema.users.role,
         status: schema.users.accountStatus,
         createdAt: schema.users.createdAt,
-        ...(preference.data === '1' ? { authMethods: authMethodsSql } : {}),
+        ...(includeAuthMethods ? { authMethods: authMethodsSql } : {}),
       })
       .from(schema.users)
       .leftJoin(schema.roles, eq(schema.users.roleId, schema.roles.id))
@@ -66,7 +71,7 @@ export const GET = withWebAuth(
         plan: plan?.name ?? null,
         status: account.status,
         createdAt: account.createdAt.toISOString(),
-        ...(preference.data === '1' ? { authMethods: AdminAuthMethodsSchema.parse(account.authMethods) } : {}),
+        ...(includeAuthMethods ? { authMethods: AdminAuthMethodsSchema.parse(account.authMethods) } : {}),
       },
     });
     return NextResponse.json(response, { headers: { 'Cache-Control': 'private, no-store' } });

@@ -25,8 +25,7 @@ function searchUsers(search: string, offset = 0, limit = 25, includeAuthMethods 
   return POST(
     new Request('http://localhost/api/admin/users', {
       method: 'POST',
-      body: JSON.stringify({ search, offset, limit }),
-      headers: includeAuthMethods ? { 'x-lst-include-auth-methods': '1' } : {},
+      body: JSON.stringify({ search, offset, limit, includeAuthMethods }),
     }),
   );
 }
@@ -96,9 +95,7 @@ describe('admin user search (PostgreSQL)', () => {
       ['password'],
     ]);
     const response = await getAdminUser(
-      new Request(`http://localhost/api/admin/users/${state.actorId}`, {
-        headers: { 'x-lst-include-auth-methods': '1' },
-      }),
+      new Request(`http://localhost/api/admin/users/${state.actorId}?includeAuthMethods=1`),
       { params: Promise.resolve({ id: state.actorId }) },
     );
     expect(response.status).toBe(200);

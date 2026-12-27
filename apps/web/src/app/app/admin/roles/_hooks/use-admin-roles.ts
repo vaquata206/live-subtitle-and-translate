@@ -223,7 +223,7 @@ export function useAdminRoles() {
       if (action === 'soft_delete' && result.changed) {
         setSelectedUserId(null);
         clearSelectedUser();
-        showToast('Đã xóa mềm người dùng.');
+        showToast('Đã xóa người dùng.');
         await loadUsers(usersQuery.current.offset, usersQuery.current.search);
       } else {
         if (action === 'lock' || action === 'unlock') {

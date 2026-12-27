@@ -21,14 +21,11 @@ export function DeleteAccountDialog({ accountName, deleting, onClose, onConfirm 
   return (
     <ConfirmationDialog
       open={Boolean(accountName)}
-      title="Xóa mềm người dùng?"
+      title="Xóa người dùng?"
       description={
-        <>
-          Người dùng “{accountName}” sẽ không thể đăng nhập và sẽ bị ẩn khỏi danh sách. Dữ liệu liên quan được giữ
-          nguyên; thao tác này không có chức năng khôi phục.
-        </>
+        <>Người dùng “{accountName}” sẽ không thể đăng nhập. Không thể khôi phục người dùng qua giao diện.</>
       }
-      confirmLabel="Xóa mềm người dùng"
+      confirmLabel="Xóa người dùng"
       pendingLabel="Đang xóa..."
       pending={deleting}
       onClose={onClose}

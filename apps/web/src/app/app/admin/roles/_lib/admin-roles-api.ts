@@ -23,14 +23,13 @@ export function getAssignableRoles() {
  * Inputs: page offset, search text, and optional abort signal.
  * Output: runtime-validated user list and capabilities; older servers may omit user status.
  * Errors: propagates HTTP, network, abort, and response-schema failures.
- * Side effects: performs a no-store POST request with a backward-compatible status preference.
- * Constraints: older clients and servers can continue using the original response shape.
+ * Side effects: performs a no-store POST request with response-field preferences in the JSON body.
+ * Constraints: the server must support the optional body fields; older responses remain valid.
  */
 export async function getAdminUsers(offset: number, search: string, signal?: AbortSignal): Promise<AdminUsersResponse> {
   const response = await requestJson('/api/admin/users', {
     method: 'POST',
-    json: { limit: ADMIN_USERS_PAGE_SIZE, offset, search },
-    headers: { 'x-lst-include-user-status': '1', 'x-lst-include-auth-methods': '1' },
+    json: { limit: ADMIN_USERS_PAGE_SIZE, offset, search, includeStatus: true, includeAuthMethods: true },
     signal,
     cache: 'no-store',
   });
@@ -42,14 +41,13 @@ export async function getAdminUsers(offset: number, search: string, signal?: Abo
  * Inputs: account ID and optional abort signal for selection changes.
  * Output: validated account detail response with linked sign-in methods when supported.
  * Errors: propagates HTTP, network, abort, and response-schema errors.
- * Side effects: performs a no-store browser request to the account-detail endpoint.
+ * Side effects: performs a no-store browser request with a linked-method query preference.
  * Constraints: never requests or returns fields outside AdminUserDetailResponseSchema.
  */
 export async function getAdminUserDetail(userId: string, signal?: AbortSignal): Promise<AdminUserDetailResponse> {
-  const response = await requestJson(`/api/admin/users/${encodeURIComponent(userId)}`, {
+  const response = await requestJson(`/api/admin/users/${encodeURIComponent(userId)}?includeAuthMethods=1`, {
     signal,
     cache: 'no-store',
-    headers: { 'x-lst-include-auth-methods': '1' },
   });
   return AdminUserDetailResponseSchema.parse(response);
 }

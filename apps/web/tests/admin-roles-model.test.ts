@@ -18,7 +18,7 @@ describe('admin roles model', () => {
   it('distinguishes known user statuses from an older server that omits status', () => {
     expect(userStatusLabel('active')).toBe('Đang hoạt động');
     expect(userStatusLabel('locked')).toBe('Đã khóa');
-    expect(userStatusLabel('deleted')).toBe('Đã xóa mềm');
+    expect(userStatusLabel('deleted')).toBe('Đã xóa');
     expect(userStatusLabel(undefined)).toBe('Không rõ trạng thái');
   });
 
@@ -53,6 +53,12 @@ describe('admin roles model', () => {
     expect(countAssignedRoleUsers(roles)).toBe(5);
     expect(adminErrorMessage(new Error('role_has_users'))).toBe(
       'Hãy chuyển người dùng sang vai trò khác trước khi xóa.',
+    );
+    expect(adminErrorMessage(new Error('account_deleted'))).toBe(
+      'Người dùng này đã bị xóa và không thể thay đổi trạng thái.',
+    );
+    expect(adminErrorMessage(new Error('self_action_denied'))).toBe(
+      'Bạn không thể tự khóa hoặc xóa người dùng của mình.',
     );
   });
 });

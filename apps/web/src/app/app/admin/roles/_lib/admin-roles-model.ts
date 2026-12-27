@@ -4,12 +4,12 @@ const errorLabels: Record<string, string> = {
   unauthorized: 'Bạn cần đăng nhập lại.',
   forbidden: 'Người dùng chưa được cấp quyền thực hiện thao tác này.',
   permission_denied: 'Bạn chưa có quyền quản lý trạng thái người dùng.',
-  self_action_denied: 'Bạn không thể tự khóa hoặc xóa mềm người dùng của mình.',
+  self_action_denied: 'Bạn không thể tự khóa hoặc xóa người dùng của mình.',
   permission_delegation_denied: 'Chỉ có thể cấp các quyền mà bạn đang có.',
   system_role_immutable: 'Vai trò hệ thống này không thể sửa hoặc xóa.',
   role_has_users: 'Hãy chuyển người dùng sang vai trò khác trước khi xóa.',
   last_admin_required: 'Hệ thống phải luôn còn ít nhất một quản trị viên.',
-  account_deleted: 'Người dùng này đã được xóa mềm và không thể thay đổi trạng thái.',
+  account_deleted: 'Người dùng này đã bị xóa và không thể thay đổi trạng thái.',
   not_found: 'Không tìm thấy người dùng. Danh sách sẽ được làm mới.',
   self_role_assignment_denied: 'Bạn không thể tự đổi vai trò của mình.',
   admin_role_requires_system_admin: 'Chỉ quản trị viên hệ thống mới có thể gán vai trò quản trị viên.',
@@ -44,7 +44,7 @@ const permissionLabels: Record<string, string> = {
 export function userStatusLabel(status: 'active' | 'locked' | 'deleted' | undefined) {
   if (status === 'active') return 'Đang hoạt động';
   if (status === 'locked') return 'Đã khóa';
-  if (status === 'deleted') return 'Đã xóa mềm';
+  if (status === 'deleted') return 'Đã xóa';
   return 'Không rõ trạng thái';
 }
 

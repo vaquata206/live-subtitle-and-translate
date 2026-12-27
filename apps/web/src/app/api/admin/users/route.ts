@@ -95,14 +95,14 @@ export const POST = withWebAuth(
   { permission: 'users.read', body: AdminUsersSearchSchema },
   /**
    * Purpose: honor optional status and linked sign-in method preferences for an authorized user-list search.
-   * Inputs: request headers, authenticated actor, and validated search context.
+   * Inputs: legacy preference headers, authenticated actor, and validated search body.
    * Output: a paginated user-list response or a 400 response for an invalid preference.
    * Errors: database and response validation failures are reported by respondWithUsers.
    * Side effects: reads user records through respondWithUsers.
-   * Constraints: clients without the opt-in header retain the legacy response shape.
+   * Constraints: explicit body preferences override legacy headers; omitted preferences preserve the old shape.
    */
   async (request, _actor, { admin, body }) => {
-    // Older clients omit the opt-in header and retain their original strict response shape.
+    // Accept older header-based clients while prioritizing the explicit body preferences.
     const preference = AdminUsersStatusPreferenceSchema.safeParse(
       request.headers.get('x-lst-include-user-status') ?? undefined,
     );
@@ -111,6 +111,11 @@ export const POST = withWebAuth(
     );
     if (!preference.success || !authPreference.success)
       return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
-    return respondWithUsers(admin, body, preference.data === '1', authPreference.data === '1');
+    return respondWithUsers(
+      admin,
+      body,
+      body.includeStatus ?? preference.data === '1',
+      body.includeAuthMethods ?? authPreference.data === '1',
+    );
   },
 );
