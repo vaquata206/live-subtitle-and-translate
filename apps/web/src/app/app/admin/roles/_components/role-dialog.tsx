@@ -23,6 +23,14 @@ type RoleDialogProps = {
   onSubmit: (input: { name: string; permissions: string[] }) => Promise<boolean>;
 };
 
+/**
+ * Purpose: create or edit a role and its delegable permissions.
+ * Inputs: visibility, existing role, permitted options, saving state, and close/submit callbacks.
+ * Output: an accessible role form dialog.
+ * Errors: the submit callback reports failures and returns false to keep the form open.
+ * Side effects: updates local form state and invokes the supplied callbacks.
+ * Constraints: the system user role name stays read-only and the dialog cannot close while saving.
+ */
 export function RoleDialog({ open, role, permissions, saving, onClose, onSubmit }: RoleDialogProps) {
   const [name, setName] = useState(role?.name ?? '');
   const [selected, setSelected] = useState<string[]>(role?.permissions ?? []);
@@ -63,7 +71,7 @@ export function RoleDialog({ open, role, permissions, saving, onClose, onSubmit 
             </label>
             <fieldset className={styles.permissionFieldset}>
               <legend>Quyền được cấp</legend>
-              <p>Chỉ hiển thị các quyền tài khoản của bạn được cấp để phân bổ tiếp.</p>
+              <p>Chỉ hiển thị các quyền bạn được cấp để phân bổ tiếp.</p>
               <div className={styles.permissionList}>
                 {permissions.map((permission) => (
                   <label key={permission.key} className={styles.permissionRow}>

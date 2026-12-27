@@ -6,9 +6,11 @@ import {
   AdminUserIdParamsSchema,
   AssignRoleSchema,
   AdminUserDetailResponseSchema,
+  AdminAuthMethodsPreferenceSchema,
   AdminUsersQuerySchema,
   AdminUsersResponseSchema,
   AdminUsersSearchSchema,
+  AdminUsersStatusPreferenceSchema,
   CreateRoleSchema,
   ExtensionOAuthCompletionSchema,
   ExtensionShareRequestSchema,
@@ -70,6 +72,47 @@ describe('admin user account schemas', () => {
 });
 
 describe('role administration schemas', () => {
+  it('accepts linked methods only as optional string arrays and validates the opt-in', () => {
+    const user = {
+      name: 'Synthetic',
+      email: 'synthetic@example.test',
+      role: 'user',
+      plan: null,
+      status: 'active',
+      createdAt: '2026-12-26T00:00:00.000Z',
+    };
+    expect(AdminAuthMethodsPreferenceSchema.safeParse(undefined).success).toBe(true);
+    expect(AdminAuthMethodsPreferenceSchema.safeParse('1').success).toBe(true);
+    expect(AdminAuthMethodsPreferenceSchema.safeParse('true').success).toBe(false);
+    expect(AdminUserDetailResponseSchema.safeParse({ user }).success).toBe(true);
+    expect(
+      AdminUserDetailResponseSchema.safeParse({ user: { ...user, authMethods: ['google', 'password'] } }).success,
+    ).toBe(true);
+    expect(AdminUserDetailResponseSchema.safeParse({ user: { ...user, authMethods: [''] } }).success).toBe(false);
+  });
+
+  it('accepts a user-status opt-in without requiring it for older clients or servers', () => {
+    expect(AdminUsersStatusPreferenceSchema.safeParse(undefined).success).toBe(true);
+    expect(AdminUsersStatusPreferenceSchema.safeParse('1').success).toBe(true);
+    expect(AdminUsersStatusPreferenceSchema.safeParse('true').success).toBe(false);
+    const user = {
+      id: '00000000-0000-4000-8000-000000000001',
+      name: 'Synthetic',
+      email: 'synthetic@example.test',
+      roleId: null,
+      roleName: null,
+      isCurrentUser: false,
+    };
+    const response = { users: [user], totalCount: 1, canAssignRole: false };
+    expect(AdminUsersResponseSchema.safeParse(response).success).toBe(true);
+    expect(AdminUsersResponseSchema.safeParse({ ...response, users: [{ ...user, status: 'locked' }] }).success).toBe(
+      true,
+    );
+    expect(AdminUsersResponseSchema.safeParse({ ...response, users: [{ ...user, status: 'invalid' }] }).success).toBe(
+      false,
+    );
+  });
+
   it('rejects client-selected PINs and removed recovery input', () => {
     expect(MeetingShareUpdateSchema.safeParse({}).success).toBe(true);
     expect(MeetingShareUpdateSchema.safeParse({ legacyPin: '012345' }).success).toBe(false);
@@ -184,9 +227,37 @@ describe('role administration schemas', () => {
         ],
         totalCount: 1,
         canAssignRole: false,
+        canManageAccount: false,
         email: 'synthetic@example.test',
       }).success,
     ).toBe(false);
+  });
+
+  it('requires server-derived management capabilities in account-list responses', () => {
+    const user = {
+      id: '00000000-0000-4000-8000-000000000001',
+      name: 'Synthetic',
+      email: 'synthetic@example.test',
+      roleId: null,
+      roleName: null,
+      isCurrentUser: false,
+    };
+
+    const compatibleResponse = AdminUsersResponseSchema.parse({
+      users: [user],
+      totalCount: 1,
+      canAssignRole: true,
+    });
+
+    expect(compatibleResponse.canManageAccount).toBe(false);
+    expect(
+      AdminUsersResponseSchema.safeParse({
+        users: [user],
+        totalCount: 1,
+        canAssignRole: true,
+        canManageAccount: true,
+      }).success,
+    ).toBe(true);
   });
 });
 

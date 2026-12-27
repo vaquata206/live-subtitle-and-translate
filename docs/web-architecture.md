@@ -151,10 +151,13 @@ Trong `/app`, `_components/shell/app-shell.tsx` điều phối layout; `_hooks/u
 
 Khi chuyển trang trong workspace, `loading.tsx` cung cấp skeleton theo bố cục của từng route bên trong layout dùng chung, không thay sidebar hoặc header. Menu thể hiện liên kết đang chuyển ngay khi Next.js báo trạng thái chờ; `aria-current` chỉ theo URL đã xác nhận. Khi đổi kỳ báo cáo, lọc hoặc phân trang cuộc họp, giữ kết quả trước đó cùng kỳ hoặc số trang thực tế, làm mờ và thông báo đang cập nhật; không dùng lại dữ liệu cũ sau lỗi hoặc từ chối quyền. Các skeleton và chuyển động phải hỗ trợ trình đọc màn hình và `prefers-reduced-motion`.
 
+Mọi trạng thái đang tải phải có spinner hoặc skeleton nhìn thấy được; không chỉ hiển thị dòng chữ. Kèm thông báo trạng thái cho trình đọc màn hình, giữ bố cục ổn định và tôn trọng `prefers-reduced-motion`.
+
 ## Phản hồi thay đổi dữ liệu
 
 - Mọi mutation (tạo, sửa, xóa, gán vai trò hoặc thay đổi dữ liệu khác) phải hiển thị trạng thái đang xử lý ngay trên control và hàng liên quan; khóa thao tác trùng lặp trong thời gian chờ.
 - Dùng `AlertDialog` cho thao tác phá hủy hoặc khó hoàn tác và `Dialog` cho form modal. Không dùng `window.confirm`, `window.alert`, native `<dialog>` hoặc custom overlay.
+- Với xác nhận xóa thông thường, dùng `ConfirmationDialog` từ `@lst/ui/components/confirmation-dialog`: truyền trạng thái mở/đang xử lý, nội dung, nhãn và callback. Callback xác nhận trả `true` sau thành công, hoặc thông báo lỗi và trả `false` để giữ dialog mở; dialog ngăn đóng và gửi trùng khi đang xử lý.
 - Kết quả mutation thành công hoặc thất bại được hiển thị bằng Sonner thông qua `@lst/ui/components/sonner`; tự đóng sau 3.5 giây, có nút đóng, enter/leave animation của Sonner và `prefers-reduced-motion`. Không tự triển khai UI hoặc timer toast riêng.
 - Toast thành công dùng role `status`/`aria-live="polite"`; lỗi dùng role `alert`/`aria-live="assertive"`. Tên thông báo ngắn, dùng động từ hành động đã hoàn tất, không hiển thị dữ liệu nhạy cảm.
 - Loading, toast và dialog dùng cùng pattern chuyển động và token thiết kế của màn `/app`; không làm layout dịch chuyển hoặc kéo dài row khi kết quả thay đổi.

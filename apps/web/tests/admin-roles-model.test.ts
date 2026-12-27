@@ -1,12 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import {
   adminErrorMessage,
+  authMethodsLabel,
   countAssignedRoleUsers,
   filterRoles,
   mapPermissionCatalog,
+  userStatusLabel,
 } from '../src/app/app/admin/roles/_lib/admin-roles-model';
 
 describe('admin roles model', () => {
+  it('describes linked methods without guessing when metadata is missing', () => {
+    expect(authMethodsLabel(['google', 'password', 'github'])).toBe('Google, Mật khẩu, github');
+    expect(authMethodsLabel([])).toBe('Chưa ghi nhận phương thức');
+    expect(authMethodsLabel(undefined)).toBe('Không rõ');
+  });
+
+  it('distinguishes known user statuses from an older server that omits status', () => {
+    expect(userStatusLabel('active')).toBe('Đang hoạt động');
+    expect(userStatusLabel('locked')).toBe('Đã khóa');
+    expect(userStatusLabel('deleted')).toBe('Đã xóa mềm');
+    expect(userStatusLabel(undefined)).toBe('Không rõ trạng thái');
+  });
+
   it('filters roles by name or system key', () => {
     const roles = [
       { id: '1', name: 'Quản trị viên', systemKey: 'admin', permissions: [], assignedUsers: 1 },
