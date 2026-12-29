@@ -1,16 +1,16 @@
 'use client';
 
 import { VIEWER_STREAM_PROTOCOL_VERSION, ViewerEvent } from '@lst/protocol';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { LifecycleEvent, SharedContent, ViewerStreamStatus } from '../_lib/viewer-types';
 
 /**
  * Maintains viewer state from the authorized SSE stream and its reconnect snapshots.
  * Inputs: `initialContent` provides the initial meeting data and short-lived viewer grant.
  * Output: Current content, lifecycle events, viewer count, connection status, error and reconnect action.
- * Errors: Converts fetch, stream and payload failures into disconnected state and retries when the meeting is live.
- * Side effects: Opens an SSE fetch, schedules retry timers and updates React state; cleanup aborts the stream.
- * Constraints: Uses viewer protocol 3 and never places the grant in the request URL.
+ * Errors: Network, stream and payload failures become disconnected and retry; denied grants become terminal, and ended meetings stop retrying.
+ * Side effects: Opens SSE fetches, schedules retry timers and updates React state; cleanup aborts the stream.
+ * Constraints: Uses viewer protocol 3, resumes with only durable numeric cursors and never places the grant in the request URL.
  */
 export function useViewerStream(initialContent: SharedContent) {
   const [content, setContent] = useState(initialContent);
@@ -19,6 +19,7 @@ export function useViewerStream(initialContent: SharedContent) {
   const [streamStatus, setStreamStatus] = useState<ViewerStreamStatus>('connecting');
   const [streamAttempt, setStreamAttempt] = useState(0);
   const [error, setError] = useState('');
+  const durableCursor = useRef<number | null>(null);
   const grantToken = content.grantToken;
   const meetingId = content.meeting.id;
 
@@ -55,11 +56,13 @@ export function useViewerStream(initialContent: SharedContent) {
           headers: {
             Authorization: `Bearer ${grantToken}`,
             Accept: 'text/event-stream',
+            ...(durableCursor.current === null ? {} : { 'Last-Event-ID': String(durableCursor.current) }),
           },
           signal: controller.signal,
         });
         if (response.status === 401 || response.status === 403) {
-          setStreamStatus('disconnected');
+          setViewers(null);
+          setStreamStatus('denied');
           setError('Quyền xem không còn hiệu lực. Vui lòng mở lại liên kết cuộc họp.');
           return;
         }
@@ -71,16 +74,27 @@ export function useViewerStream(initialContent: SharedContent) {
           const { done, value } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split('\n\n');
+          const blocks = buffer.split(/\r?\n\r?\n/);
           buffer = blocks.pop() ?? '';
           for (const block of blocks) {
-            const lines = block.split('\n');
-            let data = '';
+            const lines = block.split(/\r?\n/);
+            const dataLines: string[] = [];
+            let eventId: string | undefined;
             for (const line of lines) {
-              if (line.startsWith('data:')) data += line.slice(5).trim();
+              if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+              if (line.startsWith('id:')) eventId = line.slice(3).replace(/^ /, '');
             }
-            if (!data) continue;
-            const payload = ViewerEvent.parse(JSON.parse(data));
+            if (dataLines.length === 0) continue;
+            const payload = ViewerEvent.parse(JSON.parse(dataLines.join('\n')));
+            // Only a committed snapshot watermark or numeric durable event ID can advance reconnect state.
+            if (payload.type === 'snapshot' && payload.watermark !== undefined) {
+              durableCursor.current = Math.max(durableCursor.current ?? 0, payload.watermark);
+            } else if (payload.type !== 'share.lifecycle' && eventId && /^\d+$/.test(eventId)) {
+              const sequence = Number(eventId);
+              if (Number.isSafeInteger(sequence)) {
+                durableCursor.current = Math.max(durableCursor.current ?? 0, sequence);
+              }
+            }
             if (payload.type === 'snapshot') {
               connectedAt = Date.now();
               setError('');

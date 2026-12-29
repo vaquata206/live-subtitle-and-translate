@@ -186,15 +186,20 @@ test('viewer reconnects automatically and replaces provisional content with a co
   );
   await page.addInitScript(() => {
     const fetchOriginal = window.fetch.bind(window);
+    const requestCursors: Array<string | null> = [];
     Object.assign(window, { viewerConnections: 0 });
+    Object.assign(window, { viewerRequestCursors: requestCursors });
     window.fetch = async (input, init) => {
       if (typeof input !== 'string' || !input.includes('/v1/viewer/')) return fetchOriginal(input, init);
       Reflect.set(window, 'viewerConnections', Number(Reflect.get(window, 'viewerConnections')) + 1);
+      requestCursors.push(new Headers(init?.headers).get('Last-Event-ID'));
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           Object.assign(window, {
-            viewerPush: (event: unknown) =>
-              controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)),
+            viewerPush: (event: unknown, id?: string) =>
+              controller.enqueue(
+                new TextEncoder().encode(`${id === undefined ? '' : `id: ${id}\n`}data: ${JSON.stringify(event)}\n\n`),
+              ),
             viewerClose: () => controller.close(),
           });
         },
@@ -202,31 +207,93 @@ test('viewer reconnects automatically and replaces provisional content with a co
       return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
     };
   });
-  const push = (event: unknown) => page.evaluate((value) => Reflect.get(window, 'viewerPush')(value), event);
+  const push = (event: unknown, id?: string) =>
+    page.evaluate(({ value, eventId }) => Reflect.get(window, 'viewerPush')(value, eventId), {
+      value: event,
+      eventId: id,
+    });
   await page.goto('/m/abcdefghijklmnop');
   await page.getByLabel('Mã truy cập riêng').fill('123456');
   await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
   await expect.poll(() => page.evaluate(() => Number(Reflect.get(window, 'viewerConnections')))).toBeGreaterThan(0);
-  await push({ type: 'snapshot', meeting, segments: [], translations: [] });
+  await expect(page.getByRole('status').locator('svg')).toBeVisible();
+  await push({ type: 'snapshot', watermark: 1, meeting, segments: [], translations: [] });
+  const committedSegment = {
+    type: 'segment',
+    seq: 2,
+    segment: { id: 'durable', speaker: null, start: 2, end: 3, text: 'Synthetic durable' },
+  };
+  await push(committedSegment, '2');
+  await push(committedSegment, '2');
+  await expect(page.getByText('Synthetic durable')).toHaveCount(1);
+  const committedTranslation = { type: 'translation', id: 'durable', lang: 'vi', text: 'Synthetic translation' };
+  await push(committedTranslation, '2');
+  await push(committedTranslation, '2');
+  await expect(page.getByText('Synthetic translation')).toHaveCount(1);
+  await push({ type: 'speakers', names: { 0: 'Synthetic durable speaker' } }, '2');
   await push({
     type: 'segment',
-    seq: 1,
+    seq: 3,
     segment: { id: 'pending', speaker: null, start: 0, end: 1, text: 'Synthetic provisional' },
   });
   await expect(page.getByText('Synthetic provisional')).toBeVisible();
+  await push({ type: 'share.lifecycle', action: 'paused', revision: 1, at: 1, afterSeq: 2 }, 'lifecycle:1');
   const connections = await page.evaluate(() => Number(Reflect.get(window, 'viewerConnections')));
   await page.evaluate(() => Reflect.get(window, 'viewerClose')());
   await expect
     .poll(() => page.evaluate(() => Number(Reflect.get(window, 'viewerConnections'))))
     .toBeGreaterThan(connections);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const cursors: Array<string | null> = Reflect.get(window, 'viewerRequestCursors');
+        return cursors[cursors.length - 1];
+      }),
+    )
+    .toBe('2');
   await push({
     type: 'snapshot',
+    watermark: 3,
     meeting,
-    segments: [{ id: 'saved', seq: 2, speaker: null, startMs: 2000, endMs: 3000, text: 'Synthetic committed' }],
+    segments: [{ id: 'saved', seq: 3, speaker: null, startMs: 3000, endMs: 4000, text: 'Synthetic committed' }],
     translations: [],
   });
   await expect(page.getByText('Synthetic committed')).toBeVisible();
   await expect(page.getByText('Synthetic provisional')).toHaveCount(0);
+});
+
+test('viewer stops retrying after the server rejects an expired grant', async ({ page }) => {
+  await page.route('**/api/public/meetings/abcdefghijklmnop/content', (route) =>
+    route.fulfill({
+      json: {
+        meeting: {
+          id: '00000000-0000-4000-8000-000000000001',
+          title: 'Synthetic viewer meeting',
+          status: 'live',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          endedAt: null,
+        },
+        segments: [],
+        translations: [],
+        summary: null,
+        grantToken: 'a'.repeat(43),
+        grantExpiresAt: '2099-01-01T00:00:00.000Z',
+      },
+    }),
+  );
+  let streamRequests = 0;
+  await page.route('**/v1/viewer/**/stream**', (route) => {
+    streamRequests++;
+    return route.fulfill({ status: 403, json: { error: 'invalid_grant' } });
+  });
+  await page.goto('/m/abcdefghijklmnop');
+  await page.getByLabel('Mã truy cập riêng').fill('123456');
+  await page.getByRole('button', { name: 'Mở cuộc họp' }).click();
+  await expect(page.getByRole('status')).toContainText('Quyền xem không còn hiệu lực');
+  await expect(page.getByRole('button', { name: 'Kết nối lại' })).toHaveCount(0);
+  const attemptsAfterDenial = streamRequests;
+  await page.waitForTimeout(1_200);
+  expect(streamRequests).toBe(attemptsAfterDenial);
 });
 
 test('public viewer filters its timeline and displays meeting activity and status', async ({ page }) => {
