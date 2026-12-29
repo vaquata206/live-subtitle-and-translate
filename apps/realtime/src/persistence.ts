@@ -446,6 +446,23 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
     validateViewerEnd: (grantToken, meetingId) => checkViewerGrant(grantToken, meetingId, 'ended'),
 
     /**
+     * Reads whether the web stop API has committed a terminal meeting state.
+     * Inputs: `meetingId` identifies the meeting whose status is checked.
+     * Output: `true` when the meeting status is `ended`; otherwise `false`.
+     * Errors: Propagates PostgreSQL lookup failures to the SSE polling handler.
+     * Side effects: None.
+     * Constraints: Reads only status and never returns meeting content.
+     */
+    async isViewerMeetingEnded(meetingId: string): Promise<boolean> {
+      const [meeting] = await db
+        .select({ status: meetings.status })
+        .from(meetings)
+        .where(eq(meetings.id, meetingId))
+        .limit(1);
+      return meeting?.status === 'ended';
+    },
+
+    /**
      * Reads public viewer content and its highest committed sequence from one repeatable-read snapshot.
      * Inputs: `meetingId` identifies the meeting whose state is requested.
      * Output: A snapshot object with `watermark` and viewer content, or `null` when the meeting is not live.

@@ -47,6 +47,15 @@ export interface RealtimeDeps {
   validateViewerEnd?(grantToken: string, meetingId: string): Promise<boolean>;
   getViewerSnapshot?(meetingId: string): Promise<ViewerSnapshot | null>;
   getViewerReplay?(meetingId: string, afterSeq: number): Promise<Array<{ seq: number; event: unknown }>>;
+  /**
+   * Checks whether a meeting has reached its database-backed terminal state.
+   * Inputs: `meetingId` identifies the meeting to inspect.
+   * Output: `true` when the meeting is ended; otherwise `false`.
+   * Errors: Propagates database lookup failures so the caller can fail closed.
+   * Side effects: None.
+   * Constraints: Does not authorize a viewer or expose meeting content.
+   */
+  isViewerMeetingEnded?(meetingId: string): Promise<boolean>;
   getViewerLifecycle?(
     meetingId: string,
     afterRevision: number,
@@ -549,6 +558,11 @@ export async function buildServer({
         checking = true;
         try {
           if (!(await viewerAllowed())) {
+            await endOrClose();
+            return;
+          }
+          // Protocol 3+ keeps connection-scoped authorization, but still observes API-driven terminal state.
+          if (deps.isViewerMeetingEnded && (await withViewerTimeout(deps.isViewerMeetingEnded(meetingId)))) {
             await endOrClose();
             return;
           }

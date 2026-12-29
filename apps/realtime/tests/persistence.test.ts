@@ -252,6 +252,14 @@ describe('database publishing authorization', () => {
     expect(await deps.validateViewerEnd!('synthetic', meetingId)).toBe(false);
   });
 
+  it('observes terminal state committed outside the publisher event path', async () => {
+    const { db, state } = database();
+    const deps = createRealtimeDeps(db);
+    expect(await deps.isViewerMeetingEnded!(meetingId)).toBe(false);
+    state.meeting.status = 'ended';
+    expect(await deps.isViewerMeetingEnded!(meetingId)).toBe(true);
+  });
+
   it('includes scoped speaker names in snapshots and records name changes for replay', async () => {
     const { db, state } = database();
     state.speakerRows = [{ index: 0, name: 'Synthetic speaker' }];

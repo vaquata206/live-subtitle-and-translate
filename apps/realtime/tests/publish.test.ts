@@ -449,12 +449,13 @@ describe('realtime publish endpoint', () => {
       let ended = false;
       deps.validateViewerGrant = async () => !ended;
       deps.validateViewerEnd = async () => ended;
+      deps.isViewerMeetingEnded = async () => ended;
       deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
       deps.handleEvents = async (_session, events) => {
         if (events.some((event) => event.type === 'meeting.end')) ended = true;
       };
       const url = await start(deps, 50);
-      const viewer = await openViewer(url, true);
+      const viewer = await openViewer(url, true, 'a'.repeat(43), 3);
       const publisher = connect(url);
       try {
         await viewer.next();
@@ -476,6 +477,24 @@ describe('realtime publish endpoint', () => {
       }
     },
   );
+
+  it('fails closed when the terminal-state database poll fails', async () => {
+    const { deps } = fakeDeps();
+    deps.validateViewerGrant = async () => true;
+    deps.validateViewerEnd = async () => false;
+    deps.isViewerMeetingEnded = async () => {
+      throw new Error('synthetic database failure');
+    };
+    deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
+    const viewer = await openViewer(await start(deps, 25));
+    try {
+      expect((await viewer.next())?.type).toBe('snapshot');
+      expect(await viewer.next()).toEqual({ error: 'viewer_sync_failed' });
+      expect(await viewer.next()).toBeNull();
+    } finally {
+      viewer.abort();
+    }
+  });
 
   it('does not disclose terminal status to a revoked viewer', async () => {
     const { deps } = fakeDeps();
