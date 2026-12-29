@@ -66,6 +66,119 @@ describe('realtime PostgreSQL persistence', () => {
     expect(await deps.isViewerMeetingEnded!(meetingId)).toBe(true);
   });
 
+  it('cleans expired replay rows in bounded batches while preserving meeting history and snapshot fallback', async () => {
+    const userId = randomUUID();
+    const meetingId = randomUUID();
+    const planMeetingId = randomUUID();
+    const cutoff = new Date(Date.now() - 10_000);
+    const [adminRole] = await db
+      .select({ id: schema.roles.id })
+      .from(schema.roles)
+      .where(eq(schema.roles.key, 'admin'));
+    if (!adminRole) throw new Error('Admin role fixture is missing');
+
+    await db.insert(schema.users).values({
+      id: userId,
+      email: `${userId}@example.test`,
+      role: 'admin',
+      roleId: adminRole.id,
+    });
+    await db.insert(schema.meetings).values([
+      { id: meetingId, ownerId: userId, title: 'Synthetic cleanup test', startedAt: new Date() },
+      { id: planMeetingId, ownerId: userId, title: 'Synthetic planner fixture', startedAt: new Date() },
+    ]);
+    await db.insert(schema.segments).values({
+      meetingId,
+      id: 'synthetic-retained',
+      seq: 1,
+      speakerIdx: null,
+      startMs: 0,
+      endMs: 1_000,
+      text: 'Synthetic meeting content',
+    });
+    await db.insert(schema.publisherEventIdentities).values({
+      meetingId,
+      seq: 1,
+      digest: 'synthetic-digest',
+    });
+    await db.insert(schema.shareLifecycleEvents).values({
+      meetingId,
+      revision: 1,
+      action: 'paused',
+      afterSeq: 1,
+      at: cutoff,
+    });
+    await db.insert(schema.viewerEvents).values([
+      ...Array.from({ length: 1_001 }, (_unused, index) => ({
+        meetingId,
+        seq: index + 1,
+        event: 'segment',
+        payload: { type: 'segment', segment: { id: `synthetic-${index + 1}`, text: 'Synthetic replay' } },
+        expiresAt: new Date(cutoff.getTime() - 1),
+      })),
+      {
+        meetingId,
+        seq: 1_002,
+        event: 'segment',
+        payload: { type: 'segment', segment: { id: 'synthetic-at-cutoff', text: 'Synthetic replay' } },
+        expiresAt: cutoff,
+      },
+      {
+        meetingId,
+        seq: 1_003,
+        event: 'segment',
+        payload: { type: 'segment', segment: { id: 'synthetic-live', text: 'Synthetic replay' } },
+        expiresAt: new Date(cutoff.getTime() + 60_000),
+      },
+    ]);
+
+    await db.execute(sql`
+      INSERT INTO viewer_events (meeting_id, seq, event, payload, expires_at)
+      SELECT ${planMeetingId}::uuid, seq, 'segment',
+        jsonb_build_object('type', 'segment', 'segment', jsonb_build_object('id', 'synthetic-plan')),
+        ${new Date(cutoff.getTime() + 60_000)}
+      FROM generate_series(1, 50_000) AS generated(seq)
+    `);
+    await db.execute(sql`ANALYZE viewer_events`);
+    const cleanupPlan = await db.execute(sql`
+      EXPLAIN (FORMAT JSON)
+      SELECT meeting_id, seq
+      FROM viewer_events
+      WHERE expires_at <= ${cutoff}
+      ORDER BY expires_at, meeting_id, seq
+      LIMIT 500
+      FOR UPDATE SKIP LOCKED
+    `);
+    expect(JSON.stringify(cleanupPlan[0]?.['QUERY PLAN'])).toContain('viewer_events_expiry_idx');
+
+    const deps = createRealtimeDeps(db);
+    await expect(deps.cleanupExpiredViewerEvents(cutoff)).resolves.toBe(500);
+    await expect(deps.cleanupExpiredViewerEvents(cutoff)).resolves.toBe(500);
+    await expect(deps.cleanupExpiredViewerEvents(cutoff)).resolves.toBe(2);
+
+    const replayRows = await db
+      .select({ seq: schema.viewerEvents.seq })
+      .from(schema.viewerEvents)
+      .where(eq(schema.viewerEvents.meetingId, meetingId));
+    expect(replayRows).toEqual([{ seq: 1_003 }]);
+    expect(await db.select().from(schema.meetings).where(eq(schema.meetings.id, meetingId))).toHaveLength(1);
+    expect(await db.select().from(schema.segments).where(eq(schema.segments.meetingId, meetingId))).toHaveLength(1);
+    expect(
+      await db
+        .select()
+        .from(schema.publisherEventIdentities)
+        .where(eq(schema.publisherEventIdentities.meetingId, meetingId)),
+    ).toHaveLength(1);
+    expect(
+      await db.select().from(schema.shareLifecycleEvents).where(eq(schema.shareLifecycleEvents.meetingId, meetingId)),
+    ).toHaveLength(1);
+    await expect(deps.getViewerSnapshot!(meetingId)).resolves.toMatchObject({
+      watermark: 0,
+      segments: [{ id: 'synthetic-retained', text: 'Synthetic meeting content' }],
+    });
+    await expect(deps.getViewerReplay!(meetingId, 0)).resolves.toMatchObject([{ seq: 1_003 }]);
+  });
+
   it('persists authenticated publisher content and rejects a disabled share', async () => {
     const userId = randomUUID();
     const meetingId = randomUUID();

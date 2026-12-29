@@ -99,6 +99,13 @@
       "when": 1798288593882,
       "tag": "0013_account_management_permission_seed",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798529752743,
+      "tag": "0014_lowly_talos",
+      "breakpoints": true
     }
   ]
 }

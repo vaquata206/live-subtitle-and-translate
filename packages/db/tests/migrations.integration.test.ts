@@ -173,6 +173,63 @@ describe('PR10a.3 event identity upgrade (integration)', () => {
   });
 });
 
+describe('viewer replay expiry index upgrade (integration)', () => {
+  it('adds the global expiry index without changing existing replay payloads', async () => {
+    const temporary = await createTemporaryDatabase();
+    const client = postgres(temporary.url, { max: 1, prepare: false });
+    let subset: Awaited<ReturnType<typeof createMigrationFolderThrough>> | undefined;
+    try {
+      await client.unsafe(readFileSync(resolve(import.meta.dirname, '../sql/000_extensions.sql'), 'utf8'));
+      subset = await createMigrationFolderThrough(
+        resolve(import.meta.dirname, '../drizzle'),
+        '0013_account_management_permission_seed',
+      );
+      const db = drizzle(client);
+      await migrate(db, { migrationsFolder: subset.folder });
+      const userId = '00000000-0000-4000-8000-000000000141';
+      const meetingId = '00000000-0000-4000-8000-000000000142';
+      await client.unsafe('INSERT INTO users (id, email) VALUES ($1, $2)', [userId, 'synthetic-replay@example.test']);
+      await client.unsafe(
+        'INSERT INTO meetings (id, owner_id, title, source_language, started_at) VALUES ($1, $2, $3, $4, now())',
+        [meetingId, userId, 'Synthetic replay upgrade', 'en'],
+      );
+      await client.unsafe(
+        `INSERT INTO viewer_events (meeting_id, seq, event, payload, expires_at)
+         VALUES ($1, 1, 'segment', '{"type":"segment","segment":{"id":"synthetic"}}'::jsonb, now() + interval '1 hour')`,
+        [meetingId],
+      );
+      const existingReplay = await client.unsafe(
+        'SELECT meeting_id, seq, event, payload, expires_at FROM viewer_events WHERE meeting_id = $1',
+        [meetingId],
+      );
+
+      await migrate(db, { migrationsFolder: resolve(import.meta.dirname, '../drizzle') });
+
+      expect(
+        await client.unsafe(
+          'SELECT meeting_id, seq, event, payload, expires_at FROM viewer_events WHERE meeting_id = $1',
+          [meetingId],
+        ),
+      ).toEqual(existingReplay);
+      expect(
+        await client.unsafe(
+          "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'viewer_events' AND indexname = 'viewer_events_expiry_idx'",
+        ),
+      ).toEqual([{ indexname: 'viewer_events_expiry_idx' }]);
+    } finally {
+      try {
+        await client.end({ timeout: 5 });
+      } finally {
+        try {
+          await subset?.cleanup();
+        } finally {
+          await temporary.cleanup();
+        }
+      }
+    }
+  });
+});
+
 describe('database migrations (integration)', () => {
   let temporaryDatabase: Awaited<ReturnType<typeof createTemporaryDatabase>> | undefined;
   let client: ReturnType<typeof postgres> | undefined;
