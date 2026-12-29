@@ -297,8 +297,11 @@ test('public viewer filters its timeline and displays meeting activity and statu
     speakers: { 0: 'Synthetic speaker' },
     segments: [{ id: 'first', seq: 1, speaker: 0, startMs: 2000, endMs: 3000, text: 'Synthetic original' }],
     translations: [{ segmentId: 'first', lang: 'vi', text: 'Bản dịch mẫu' }],
+    summary: { liveText: 'Tóm tắt từ snapshot', liveLang: 'vi', minutes: null },
   });
   await expect(page.getByRole('status')).toContainText('Đang nhận nội dung trực tiếp');
+  await expect(page.getByRole('region', { name: 'Tóm tắt & Biên bản' })).toContainText('Tóm tắt từ snapshot');
+  await expect(page.getByRole('region', { name: 'Tóm tắt & Biên bản' })).not.toContainText('Tóm tắt mẫu');
   await push({ type: 'viewers', count: 3 });
   await expect(meetingInfo).toContainText('3 kết nối');
   await push({ type: 'summary', text: 'Tóm tắt mới', lang: 'vi' });

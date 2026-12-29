@@ -79,13 +79,17 @@ async function openViewer(
   includeViewerCounts = false,
   token = 'a'.repeat(43),
   protocol?: number,
+  lastEventId?: string,
 ) {
   const controller = new AbortController();
   const url =
     publisherUrl.replace('ws:', 'http:').replace('/v1/publish', `/v1/viewer/${MEETING}/stream`) +
     (protocol === undefined ? '' : `?protocol=${protocol}`);
   const response = await fetch(url, {
-    headers: { authorization: `Bearer ${token}` },
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(lastEventId === undefined ? {} : { 'Last-Event-ID': lastEventId }),
+    },
     signal: controller.signal,
   });
   expect(response.status).toBe(200);
@@ -139,7 +143,7 @@ describe('realtime publish endpoint', () => {
     const { deps } = fakeDeps();
     deps.validateViewerGrant = async () => false;
     deps.validateViewerEnd = async () => true;
-    deps.getViewerSnapshot = vi.fn(async () => ({ sensitive: 'not sent' }));
+    deps.getViewerSnapshot = vi.fn(async () => ({ watermark: 0, sensitive: 'not sent' }));
     const viewer = await openViewer(await start(deps));
     try {
       expect(await viewer.next()).toEqual({ type: 'status', status: 'ended' });
@@ -156,7 +160,7 @@ describe('realtime publish endpoint', () => {
     const waiting = new Promise<void>((resolve) => (commit = resolve));
     const storing = new Promise<void>((resolve) => (started = resolve));
     deps.validateViewerGrant = async () => true;
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
     deps.handleEvents = async () => {
       started();
       await waiting;
@@ -215,7 +219,7 @@ describe('realtime publish endpoint', () => {
       if (paused) throw new PublishDeniedError();
     };
     deps.validateViewerGrant = async () => true;
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
     const url = await start(deps);
     const viewer = await openViewer(url, false, 'a'.repeat(43), 3);
     const publisher = connect(url);
@@ -250,7 +254,7 @@ describe('realtime publish endpoint', () => {
       if (paused) throw new PublishDeniedError();
     });
     deps.validateViewerGrant = async () => true;
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
     const url = await start(deps);
     const first = await openViewer(url, false, 'a'.repeat(43), 3);
     const second = await openViewer(url, false, 'b'.repeat(43), 3);
@@ -287,7 +291,7 @@ describe('realtime publish endpoint', () => {
     const { deps } = fakeDeps();
     let authorized = true;
     deps.validateViewerGrant = async () => authorized;
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
     const url = await start(deps);
     const viewer = await openViewer(url, false, 'a'.repeat(43), 3);
     const publisher = connect(url);
@@ -316,7 +320,7 @@ describe('realtime publish endpoint', () => {
   it('updates the connection count when viewers join and leave', async () => {
     const { deps } = fakeDeps();
     deps.validateViewerGrant = async () => true;
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
     const url = await start(deps);
     const first = await openViewer(url, true);
     let second: Awaited<ReturnType<typeof openViewer>> | undefined;
@@ -354,7 +358,7 @@ describe('realtime publish endpoint', () => {
       }
       return true;
     };
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
     const url = await start(deps);
     const first = await openViewer(url, true);
     const publisher = connect(url);
@@ -385,15 +389,33 @@ describe('realtime publish endpoint', () => {
     }
   });
 
-  it('delivers lifecycle entries with their durable sequence boundary', async () => {
+  it('delivers a lifecycle change committed during snapshot synchronization only once', async () => {
     const { deps } = fakeDeps();
+    let releaseSnapshot!: () => void;
+    let snapshotStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      snapshotStarted = resolve;
+    });
+    const waitForSnapshot = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve;
+    });
+    let lifecycleCommitted = false;
     deps.validateViewerGrant = async () => true;
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerSnapshot = async () => {
+      snapshotStarted();
+      await waitForSnapshot;
+      return { watermark: 7, meeting: { id: MEETING }, segments: [], translations: [] };
+    };
     deps.getViewerLifecycle = async (_meetingId, revision) =>
-      revision ? [] : [{ revision: 2, action: 'paused', at: 123, afterSeq: 7 }];
-    const viewer = await openViewer(await start(deps, 50), true);
+      lifecycleCommitted && revision < 2 ? [{ revision: 2, action: 'paused', at: 123, afterSeq: 7 }] : [];
+    const pendingViewer = openViewer(await start(deps, 25), true);
+    let viewer: Awaited<ReturnType<typeof openViewer>> | undefined;
     try {
-      await viewer.next();
+      await started;
+      lifecycleCommitted = true;
+      releaseSnapshot();
+      viewer = await pendingViewer;
+      expect((await viewer.next())?.type).toBe('snapshot');
       await viewer.next();
       expect(await viewer.next()).toEqual({
         type: 'share.lifecycle',
@@ -402,8 +424,16 @@ describe('realtime publish endpoint', () => {
         at: 123,
         afterSeq: 7,
       });
+      await new Promise((resolve) => setTimeout(resolve, 75));
+      const nextEvent = viewer.next();
+      const outcome = await Promise.race([
+        nextEvent.then(() => 'duplicate'),
+        new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 50)),
+      ]);
+      expect(outcome).toBe('timeout');
     } finally {
-      viewer.abort();
+      releaseSnapshot();
+      viewer?.abort();
     }
   });
 
@@ -414,7 +444,7 @@ describe('realtime publish endpoint', () => {
       let ended = false;
       deps.validateViewerGrant = async () => !ended;
       deps.validateViewerEnd = async () => ended;
-      deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+      deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
       deps.handleEvents = async (_session, events) => {
         if (events.some((event) => event.type === 'meeting.end')) ended = true;
       };
@@ -447,7 +477,7 @@ describe('realtime publish endpoint', () => {
     let valid = true;
     deps.validateViewerGrant = async () => valid;
     deps.validateViewerEnd = async () => false;
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
     const viewer = await openViewer(await start(deps, 50), true);
     try {
       await viewer.next();
@@ -464,6 +494,7 @@ describe('realtime publish endpoint', () => {
     let authorized = true;
     deps.validateViewerGrant = async () => authorized;
     deps.getViewerSnapshot = async () => ({
+      watermark: 2,
       meeting: { id: MEETING, title: 'Synthetic', status: 'live', startedAt: new Date().toISOString(), endedAt: null },
       segments: [],
       translations: [],
@@ -497,7 +528,7 @@ describe('realtime publish endpoint', () => {
     async (protocol) => {
       const { deps, stored } = fakeDeps();
       deps.validateViewerGrant = async () => true;
-      deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+      deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
       const url = await start(deps);
       const viewer = await openViewer(url);
       const publisher = connect(url);
@@ -528,15 +559,19 @@ describe('realtime publish endpoint', () => {
     const waitForSnapshot = new Promise<void>((resolve) => {
       releaseSnapshot = resolve;
     });
+    let replayAfterSeq = -1;
     deps.validateViewerGrant = async () => true;
     deps.getViewerSnapshot = async () => {
       snapshotStarted();
       await waitForSnapshot;
-      return { meeting: { id: MEETING }, speakers: { 0: 'Original' }, segments: [], translations: [] };
+      return { watermark: 2, meeting: { id: MEETING }, speakers: { 0: 'Original' }, segments: [], translations: [] };
     };
-    deps.getViewerReplay = async () => [{ seq: 3, event: { type: 'speakers', names: { 0: 'First' } } }];
+    deps.getViewerReplay = async (_meetingId, afterSeq) => {
+      replayAfterSeq = afterSeq;
+      return [{ seq: 3, event: { type: 'speakers', names: { 0: 'First' } } }];
+    };
     const url = await start(deps);
-    const pendingViewer = openViewer(url);
+    const pendingViewer = openViewer(url, false, 'a'.repeat(43), undefined, '1');
     const publisher = connect(url);
     let viewer: Awaited<ReturnType<typeof openViewer>> | undefined;
     try {
@@ -548,7 +583,8 @@ describe('realtime publish endpoint', () => {
       await publisher.next((message) => message.type === 'ack');
       releaseSnapshot();
       viewer = await pendingViewer;
-      expect(await viewer.next()).toMatchObject({ type: 'snapshot', speakers: { 0: 'Original' } });
+      expect(await viewer.next()).toMatchObject({ type: 'snapshot', watermark: 2, speakers: { 0: 'Original' } });
+      expect(replayAfterSeq).toBe(2);
       expect(await viewer.next()).toEqual({ type: 'speakers', names: { 0: 'First' } });
       publisher.send({ type: 'speaker.rename', seq: 4, speaker: 0, name: 'Second' });
       await publisher.next((message) => message.type === 'ack');
@@ -560,11 +596,35 @@ describe('realtime publish endpoint', () => {
     }
   });
 
+  it('uses the fresh snapshot watermark when a reconnect cursor predates available replay', async () => {
+    const { deps } = fakeDeps();
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerSnapshot = async () => ({
+      watermark: 10,
+      meeting: { id: MEETING },
+      segments: [{ id: 's10', seq: 10 }],
+      translations: [],
+    });
+    deps.getViewerReplay = vi.fn(async () => []);
+    const viewer = await openViewer(await start(deps), false, 'a'.repeat(43), undefined, '2');
+
+    try {
+      expect(await viewer.next()).toMatchObject({
+        type: 'snapshot',
+        watermark: 10,
+        segments: [{ id: 's10', seq: 10 }],
+      });
+      expect(deps.getViewerReplay).toHaveBeenCalledWith(MEETING, 10);
+    } finally {
+      viewer.abort();
+    }
+  });
+
   it('closes a viewer when event authorization times out', async () => {
     const { deps } = fakeDeps();
     let block = false;
     deps.validateViewerGrant = async () => (block ? new Promise<boolean>(() => {}) : true);
-    deps.getViewerSnapshot = async () => ({ meeting: { id: MEETING }, segments: [], translations: [] });
+    deps.getViewerSnapshot = async () => ({ watermark: 2, meeting: { id: MEETING }, segments: [], translations: [] });
     const url = await start(deps, 5_000, false, 100);
     const viewer = await openViewer(url, true);
     const publisher = connect(url);

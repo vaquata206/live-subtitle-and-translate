@@ -4,7 +4,14 @@ import { VIEWER_STREAM_PROTOCOL_VERSION, ViewerEvent } from '@lst/protocol';
 import { useEffect, useState } from 'react';
 import type { LifecycleEvent, SharedContent, ViewerStreamStatus } from '../_lib/viewer-types';
 
-/** Reconnects the authorized stream with a fresh snapshot after a transient interruption. */
+/**
+ * Maintains viewer state from the authorized SSE stream and its reconnect snapshots.
+ * Inputs: `initialContent` provides the initial meeting data and short-lived viewer grant.
+ * Output: Current content, lifecycle events, viewer count, connection status, error and reconnect action.
+ * Errors: Converts fetch, stream and payload failures into disconnected state and retries when the meeting is live.
+ * Side effects: Opens an SSE fetch, schedules retry timers and updates React state; cleanup aborts the stream.
+ * Constraints: Uses viewer protocol 3 and never places the grant in the request URL.
+ */
 export function useViewerStream(initialContent: SharedContent) {
   const [content, setContent] = useState(initialContent);
   const [lifecycle, setLifecycle] = useState<LifecycleEvent[]>([]);
@@ -33,6 +40,14 @@ export function useViewerStream(initialContent: SharedContent) {
       retryTimer = setTimeout(() => void connect(), delay);
     };
 
+    /**
+     * Opens one authorized stream, applies its events and retries after transient failures.
+     * Inputs: None; the request uses the enclosing meeting id, grant and abort signal.
+     * Output: Resolves after the stream ends or a handled failure occurs.
+     * Errors: Handles fetch and parsing failures as disconnects; terminal authorization failures stop retrying.
+     * Side effects: Fetches SSE data, updates viewer state and may schedule another connection.
+     * Constraints: Stops when the effect is aborted or the meeting has ended.
+     */
     async function connect() {
       setStreamStatus('connecting');
       try {
@@ -69,6 +84,7 @@ export function useViewerStream(initialContent: SharedContent) {
             if (payload.type === 'snapshot') {
               connectedAt = Date.now();
               setError('');
+              // Replace persisted viewer state as one unit while retaining the local grant and host metadata.
               setContent((current) => ({
                 ...current,
                 meeting: payload.meeting,
@@ -76,6 +92,7 @@ export function useViewerStream(initialContent: SharedContent) {
                 speakers: payload.speakers ?? current.speakers,
                 segments: payload.segments,
                 translations: payload.translations,
+                summary: payload.summary === undefined ? current.summary : payload.summary,
               }));
               ended = payload.meeting.status === 'ended';
               const active = !ended && payload.shareStatus !== 'paused';
