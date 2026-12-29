@@ -96,15 +96,20 @@ async function openViewer(
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let receivedEventId: string | undefined;
   return {
     abort: () => controller.abort(),
+    getLastEventId: () => receivedEventId,
     next: async (): Promise<Record<string, unknown> | null> => {
       for (;;) {
         const index = buffer.indexOf('\n\n');
         if (index >= 0) {
           const block = buffer.slice(0, index);
           buffer = buffer.slice(index + 2);
-          const data = block.split('\n').find((line) => line.startsWith('data:'));
+          const lines = block.split('\n');
+          const data = lines.find((line) => line.startsWith('data:'));
+          const id = lines.find((line) => line.startsWith('id:'));
+          if (id) receivedEventId = id.slice(3).trim();
           if (data) {
             const event = JSON.parse(data.slice(5)) as Record<string, unknown>;
             if (includeViewerCounts || event.type !== 'viewers') return event;
@@ -596,7 +601,7 @@ describe('realtime publish endpoint', () => {
     }
   });
 
-  it('uses the fresh snapshot watermark when a reconnect cursor predates available replay', async () => {
+  it('uses a fresh snapshot when replay for an expired reconnect cursor is unavailable', async () => {
     const { deps } = fakeDeps();
     deps.validateViewerGrant = async () => true;
     deps.getViewerSnapshot = async () => ({
@@ -614,6 +619,55 @@ describe('realtime publish endpoint', () => {
         watermark: 10,
         segments: [{ id: 's10', seq: 10 }],
       });
+      expect(deps.getViewerReplay).toHaveBeenCalledWith(MEETING, 10);
+    } finally {
+      viewer.abort();
+    }
+  });
+
+  it('resumes a numeric durable cursor after a realtime service restart', async () => {
+    const { deps } = fakeDeps();
+    const replayCursors: number[] = [];
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerReplay = async (_meetingId, afterSeq) => {
+      replayCursors.push(afterSeq);
+      return [{ seq: afterSeq + 1, event: { type: 'speakers', names: { 0: `Speaker ${afterSeq + 1}` } } }];
+    };
+
+    const firstViewer = await openViewer(await start(deps), false, 'a'.repeat(43), undefined, '6');
+    try {
+      expect(await firstViewer.next()).toEqual({ type: 'speakers', names: { 0: 'Speaker 7' } });
+      expect(firstViewer.getLastEventId()).toBe('7');
+    } finally {
+      firstViewer.abort();
+      await close?.();
+      close = undefined;
+    }
+
+    const restartedViewer = await openViewer(await start(deps), false, 'a'.repeat(43), undefined, '7');
+    try {
+      expect(await restartedViewer.next()).toEqual({ type: 'speakers', names: { 0: 'Speaker 8' } });
+      expect(restartedViewer.getLastEventId()).toBe('8');
+      expect(replayCursors).toEqual([6, 7]);
+    } finally {
+      restartedViewer.abort();
+    }
+  });
+
+  it('does not interpret a lifecycle SSE id as a numeric content cursor', async () => {
+    const { deps } = fakeDeps();
+    deps.validateViewerGrant = async () => true;
+    deps.getViewerSnapshot = async () => ({
+      watermark: 10,
+      meeting: { id: MEETING },
+      segments: [],
+      translations: [],
+    });
+    deps.getViewerReplay = vi.fn(async () => []);
+    const viewer = await openViewer(await start(deps), false, 'a'.repeat(43), undefined, 'lifecycle:9');
+
+    try {
+      expect(await viewer.next()).toMatchObject({ type: 'snapshot', watermark: 10 });
       expect(deps.getViewerReplay).toHaveBeenCalledWith(MEETING, 10);
     } finally {
       viewer.abort();

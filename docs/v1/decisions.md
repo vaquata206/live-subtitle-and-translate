@@ -221,12 +221,12 @@ chưa chạy, không đánh dấu đã nghiệm thu concurrency/migration hoặc
 
 - Giữ `apps/realtime` là service Node.js/Fastify độc lập với Next.js web, nhưng giai đoạn này chạy tối đa **một instance/một process** realtime, kể cả khi rollout. Không dùng autoscaling hoặc chạy instance cũ/mới đồng thời. Web xử lý đăng nhập, API quản lý cuộc họp/share, xác thực PIN và quyền đọc; realtime xử lý kết nối dài hạn từ publisher và SSE viewer. Hai service dùng chung PostgreSQL và `@lst/protocol`.
 - Extension gửi event có version qua WebSocket `/v1/publish`. Realtime ghi nội dung, event phục vụ replay và sequence theo meeting trong cùng transaction PostgreSQL; ACK chỉ sau commit. Viewer protocol 3 trở lên có thể nhận nội dung trước commit; viewer protocol 1–2 nhận nội dung sau commit. Event phát sớm có thể mất và không dùng làm cursor bền vững. Retry/resume dùng sequence để tránh ghi trùng.
-- SSE là phương thức phát nội dung live tới viewer. Không bổ sung Redis Pub/Sub, message broker hay service mới cho luồng realtime. Registry trong bộ nhớ chỉ chứa kết nối đang hoạt động, không phải nguồn dữ liệu chuẩn; khi reconnect, dùng `Last-Event-ID`/sequence để đọc phần thiếu từ PostgreSQL. Nếu event replay đã hết hạn, gửi snapshot mới nhất quán.
+- SSE là phương thức phát nội dung live tới viewer. Không bổ sung Redis Pub/Sub, message broker hay service mới cho luồng realtime. Registry trong bộ nhớ chỉ chứa kết nối đang hoạt động, không phải nguồn dữ liệu chuẩn; viewer reconnect gửi `Last-Event-ID` sequence số cuối cùng đã commit. Snapshot watermark là ranh giới có thẩm quyền; server phát snapshot nhất quán rồi replay sau watermark, còn ID `lifecycle:<revision>` và preview không được dùng làm content cursor. Nếu replay hết hạn/không khả dụng, snapshot mới bao phủ toàn bộ nội dung đã commit.
 - Event phục vụ replay có thời hạn **24 giờ tính từ khi event được ghi**; event hết hạn không được replay và phải được dọn khỏi DB. Cơ chế dọn và chính sách backup phải được thiết kế trong giới hạn một process realtime, không thêm service. Event replay có thể chứa nội dung cuộc họp, không phải usage event; bảo vệ như nội dung và không log payload. Snapshot fallback và lịch sử owner vẫn tuân thủ các quyền, retention tương ứng.
-- Đăng ký subscriber trước khi đọc snapshot. Một transaction `REPEATABLE READ` đọc `meetings.last_seq` (watermark), meeting/share, segments, translations, speakers và summary/minutes trong cùng snapshot PostgreSQL. Snapshot luôn được gửi trước replay; replay bắt đầu sau watermark, event queued/replayed có sequence không lớn hơn watermark hoặc đã replay thì bị loại trùng. Cursor cũ hơn watermark được thay bằng snapshot mới, bao phủ nội dung committed trước mốc; preview protocol 3+ không có SSE ID, không cập nhật watermark và vẫn có thể mất.
+- Đăng ký subscriber trước khi đọc snapshot. Một transaction `REPEATABLE READ` đọc `meetings.last_seq` (watermark), meeting/share, segments, translations, speakers và summary/minutes trong cùng snapshot PostgreSQL. Snapshot luôn được gửi trước replay; replay bắt đầu sau watermark, event queued/replayed có sequence không lớn hơn watermark hoặc đã replay thì bị loại trùng. Snapshot mới bao phủ nội dung đã commit khi cursor cũ/replay hết hạn hoặc không khả dụng. Client chỉ gửi/cập nhật cursor từ watermark hoặc SSE ID sequence số; preview protocol 3+ không có SSE ID, không cập nhật watermark và vẫn có thể mất. ID lifecycle dùng revision riêng, không dùng làm content cursor.
 - Nếu phát event thất bại hoặc không đảm bảo tính liên tục, đóng SSE để viewer reconnect và đồng bộ lại từ PostgreSQL; không âm thầm bỏ sót event. Lỗi đồng bộ chỉ ghi mã lỗi an toàn và gửi lỗi SSE trước khi đóng. Hàng đợi giới hạn 64 event và socket đệm tối đa 256 KiB; subscriber vượt ngưỡng bị đóng để reconnect thay vì tiếp tục giữ dữ liệu trong bộ nhớ.
 - API web có thể kết thúc meeting hoặc thu hồi share trực tiếp trong DB mà không qua process realtime. Publisher kiểm tra trạng thái meeting/share và revision định kỳ và trước event. Protocol 1–2 kiểm tra liên tục phiên, entitlement và grant viewer; protocol 3 trở lên chỉ kiểm tra các quyền này khi kết nối. Vì vậy việc thu hồi phiên, entitlement hoặc grant không ngắt ngay kết nối protocol 3 trở lên; thay đổi chỉ áp dụng khi kết nối lại. Lỗi kiểm tra đang được thực hiện phải fail closed.
-- Một instance là điểm lỗi đơn: restart/deploy làm gián đoạn mọi kết nối live, không đảm bảo high availability. Extension và viewer phải tự reconnect, hiển thị trạng thái mất kết nối, replay event đã lưu; event tạm không bền có thể mất. Cần kiểm thử restart, giới hạn bộ nhớ/kết nối và theo dõi lỗi. Việc mở rộng nhiều instance/broker là quyết định riêng về sau.
+- Một instance là điểm lỗi đơn: restart/deploy làm gián đoạn mọi kết nối live, không đảm bảo high availability. Extension và viewer phải tự reconnect, hiển thị trạng thái mất kết nối, replay event đã lưu; event tạm không bền có thể mất. Viewer giữ cursor bền vững qua reconnect/service restart và dừng retry khi server từ chối grant hết hạn/thu hồi; không log grant hoặc content. Việc mở rộng nhiều instance/broker là quyết định riêng về sau.
 - PIN chỉ dùng để mở quyền xem qua API web. API xác minh PIN rồi cấp quyền xem ngắn hạn, chỉ đọc, giới hạn theo meeting; không đặt PIN hay access token trong URL/log. Viewer công khai bị ngắt/từ chối khi meeting kết thúc.
 - Chủ cuộc họp được xem lại nội dung đã lưu trong `/app/meetings` sau khi kết thúc, theo permission và `history.retention_days`. Chỉ dữ liệu phát sinh sau khi server chấp nhận chia sẻ mới có trên web; phiên không chia sẻ và transcript phát sinh trước thời điểm chia sẻ vẫn chỉ có ở extension.
 
@@ -238,7 +238,7 @@ owner và áp dụng retention.
 
 Mã nguồn: [WebSocket server](../../apps/realtime/src/server.ts) và
 [database adapter](../../apps/realtime/src/persistence.ts).
-SSE/fan-out/replay đã có ở mức cơ bản; việc nghiệm thu toàn diện thuộc PR 11.
+SSE/fan-out/replay đã có; issue #11 hoàn tất ranh giới snapshot/replay, issue #12 nghiệm thu reconnect cursor phía viewer.
 
 1. `/v1/publish` nhận JSON qua WebSocket, validate bằng protocol schema và kiểm tra phiên bản
    khi nhận `hello`. `authenticate` đối chiếu token phiên extension trong DB; `openSession`
@@ -265,9 +265,9 @@ SSE/fan-out/replay đã có ở mức cơ bản; việc nghiệm thu toàn diệ
 Pause/resume khóa meeting trước share, cập nhật revision và ghi lifecycle trong cùng transaction với
 ID, thời gian DB và `afterSeq` là `lastSeq` dưới khóa. Cùng meeting, thứ tự hợp nhất là content theo
 sequence, rồi các lifecycle có `afterSeq` bằng sequence đó theo revision, tiếp theo là content sequence
-kế tiếp. Nhiều lifecycle có thể cùng `afterSeq`; không dùng timestamp làm khóa sắp xếp. PR 11 phải
-dùng thứ tự này và ID lifecycle để replay/loại trùng; cơ chế hiện có vẫn cần nghiệm thu đầy đủ.
-Migration không tạo lifecycle giả cho trạng thái trước đó; viewer phải lấy trạng thái hiện tại
+kế tiếp. Nhiều lifecycle có thể cùng `afterSeq`; không dùng timestamp làm khóa sắp xếp. Server dùng
+thứ tự này và ID lifecycle để replay/loại trùng; viewer chỉ dùng content sequence số làm reconnect
+cursor. Migration không tạo lifecycle giả cho trạng thái trước đó; viewer phải lấy trạng thái hiện tại
 từ snapshot khi không có lịch sử lifecycle, không suy diễn lịch sử từ revision.
 
 Nhận dạng event là digest của JSON đã chuẩn hóa thứ tự key, dùng để kiểm tra retry chứ không phải

@@ -1,7 +1,7 @@
 'use client';
 
 import { Badge, Button, ResponsiveSplit } from '@lst/ui';
-import { AudioLines, Radio, RefreshCw } from 'lucide-react';
+import { AudioLines, LoaderCircle, Radio, RefreshCw } from 'lucide-react';
 import { useViewerStream } from '../_hooks/use-viewer-stream';
 import { useViewerTimeline } from '../_hooks/use-viewer-timeline';
 import { viewerSpeakerIndexes, viewerSpeakerName } from '../_lib/viewer-timeline-model';
@@ -9,7 +9,14 @@ import type { SharedContent } from '../_lib/viewer-types';
 import { ViewerDetails } from './viewer-details';
 import { ViewerTimeline } from './viewer-timeline';
 
-/** Displays an authorized viewer session and preserves its content when the live stream ends. */
+/**
+ * Renders an authorized viewer session with explicit stream, denial and terminal states.
+ * Inputs: `initialContent` supplies the meeting snapshot and short-lived viewer grant.
+ * Output: Accessible viewer status, timeline and meeting details.
+ * Errors: Stream and authorization errors are rendered from `useViewerStream`; no local errors are thrown.
+ * Side effects: `useViewerStream` opens/reconnects the SSE stream and `useViewerTimeline` maintains timeline state.
+ * Constraints: Keeps the current meeting content visible after stream termination and never exposes the grant.
+ */
 export function ViewerSession({ initialContent }: { initialContent: SharedContent }) {
   const { content, lifecycle, viewers, streamStatus, error, reconnect } = useViewerStream(initialContent);
   const timeline = useViewerTimeline(content, lifecycle);
@@ -21,6 +28,7 @@ export function ViewerSession({ initialContent }: { initialContent: SharedConten
     paused: 'Chia sẻ đã tạm dừng',
     ended: 'Cuộc họp đã kết thúc',
     disconnected: 'Đã mất kết nối',
+    denied: 'Quyền xem không còn hiệu lực',
   }[streamStatus];
 
   return (
@@ -38,6 +46,9 @@ export function ViewerSession({ initialContent }: { initialContent: SharedConten
               <Radio aria-hidden="true" className="size-3" /> {streamStatus === 'live' ? 'Trực tiếp' : 'Chia sẻ'}
             </Badge>
             <p role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
+              {streamStatus === 'connecting' ? (
+                <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+              ) : null}
               {statusText}
             </p>
             {streamStatus === 'disconnected' ? (

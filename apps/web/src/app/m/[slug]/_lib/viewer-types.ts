@@ -12,5 +12,5 @@ export interface SharedContent {
 
 export type LifecycleEvent = { action: 'paused' | 'resumed'; revision: number; at: number; afterSeq?: number };
 export type ViewerAccess = 'checking' | 'available' | 'ended' | 'error';
-export type ViewerStreamStatus = 'connecting' | 'live' | 'paused' | 'ended' | 'disconnected';
+export type ViewerStreamStatus = 'connecting' | 'live' | 'paused' | 'ended' | 'disconnected' | 'denied';
 export type ViewerMode = 'bilingual' | 'original' | 'translation';
