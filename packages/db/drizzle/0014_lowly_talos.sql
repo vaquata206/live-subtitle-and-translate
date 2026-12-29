@@ -1,0 +1,1 @@
+CREATE INDEX "viewer_events_expiry_idx" ON "viewer_events" USING btree ("expires_at");

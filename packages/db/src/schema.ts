@@ -409,6 +409,7 @@ export const viewerEvents = pgTable(
   (t) => [
     primaryKey({ columns: [t.meetingId, t.seq] }),
     index('viewer_events_meeting_expiry_idx').on(t.meetingId, t.expiresAt),
+    index('viewer_events_expiry_idx').on(t.expiresAt),
   ],
 );
 

@@ -32,6 +32,18 @@ const {
 
 type Reader = Pick<ReturnType<typeof createDb>, 'select'>;
 
+export interface RealtimePersistenceDeps extends RealtimeDeps {
+  /**
+   * Removes one bounded batch of replay events expired at the supplied instant.
+   * Inputs: `now` is the cutoff used to decide whether an event has expired.
+   * Output: The number of deleted replay rows.
+   * Errors: Propagates PostgreSQL failures to the process-local scheduler.
+   * Side effects: Deletes only rows from `viewer_events`.
+   * Constraints: Deletes no more than 500 rows and never changes meeting history or lifecycle data.
+   */
+  cleanupExpiredViewerEvents(now?: Date): Promise<number>;
+}
+
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
@@ -186,8 +198,15 @@ async function validateSession(db: Reader, session: PublishSession) {
   else await validateShareAndFeatures(db, session);
 }
 
-/** Supplies database-backed authentication, meeting admission and transactional event storage to Fastify. */
-export function createRealtimeDeps(db = createDb()): RealtimeDeps {
+/**
+ * Builds the database-backed publisher, viewer, and replay-cleanup operations used by realtime.
+ * Inputs: `db` is the server-only Drizzle database client.
+ * Output: Database operations for authentication, authorization, publisher persistence, viewer sync, and cleanup.
+ * Errors: Database errors propagate from operations; authorization denials use `PublishDeniedError`.
+ * Side effects: Returned operations read or mutate PostgreSQL when invoked.
+ * Constraints: Replay cleanup deletes only expired viewer event rows in batches of at most 500.
+ */
+export function createRealtimeDeps(db = createDb()): RealtimePersistenceDeps {
   async function checkViewerGrant(grantToken: string, meetingId: string, expectedStatus: 'live' | 'ended') {
     const [grant] = await db
       .select({
@@ -237,6 +256,34 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
   }
 
   return {
+    /**
+     * Deletes one bounded batch of replay events expired at the supplied instant.
+     * Inputs: `now` is the cutoff used to decide whether an event has expired.
+     * Output: The number of deleted replay rows.
+     * Errors: Propagates PostgreSQL failures to the process-local scheduler.
+     * Side effects: Deletes only rows from `viewer_events`.
+     * Constraints: Deletes no more than 500 rows and never changes meeting history or lifecycle data.
+     */
+    async cleanupExpiredViewerEvents(now = new Date()): Promise<number> {
+      // Lock one expiry-ordered batch before deleting so no concurrent process claims the same rows.
+      const deleted = await db.execute(sql`
+        WITH expired_events AS (
+          SELECT meeting_id, seq
+          FROM viewer_events
+          WHERE expires_at <= ${now}
+          ORDER BY expires_at, meeting_id, seq
+          LIMIT 500
+          FOR UPDATE SKIP LOCKED
+        )
+        DELETE FROM viewer_events AS event
+        USING expired_events
+        WHERE event.meeting_id = expired_events.meeting_id
+          AND event.seq = expired_events.seq
+        RETURNING event.seq
+      `);
+      return deleted.length;
+    },
+
     async authenticate(token): Promise<Principal | null> {
       if (token.length > 256) return null;
       // Use the same extension session as the web API; consumed/revoked credentials and devices are denied.

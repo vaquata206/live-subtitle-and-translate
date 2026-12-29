@@ -16,6 +16,20 @@ const final: PublisherEvent = {
   segment: { id: 's1', speaker: 0, text: 'synthetic', start: 0, end: 1 },
 };
 
+describe('viewer replay cleanup', () => {
+  it('can retry a cleanup operation after a transient database failure', async () => {
+    const execute = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('synthetic database failure'))
+      .mockResolvedValueOnce([{ seq: 1 }]);
+    const deps = createRealtimeDeps({ execute } as unknown as ReturnType<typeof createDb>);
+
+    await expect(deps.cleanupExpiredViewerEvents()).rejects.toThrow('synthetic database failure');
+    await expect(deps.cleanupExpiredViewerEvents()).resolves.toBe(1);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+});
+
 function database() {
   const state = {
     tokenActive: true,

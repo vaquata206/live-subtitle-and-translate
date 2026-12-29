@@ -133,6 +133,7 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 - Luồng extension → realtime → PostgreSQL lưu meeting/content thực tế và API web đọc được theo owner/quyền share; không dùng mock.
 - WebSocket xác thực cùng token phiên extension dùng cho API web; chỉ mở/resume meeting của owner khi share còn bật/live và server kiểm tra cả `publish.live` lẫn `share.pin_link`. Token đã thu hồi/hết hạn, meeting khác owner hoặc thiếu entitlement phải bị từ chối.
 - Realtime lưu nội dung, event phục vụ replay và sequence trong cùng transaction; ACK sau commit. Sequence/meeting ID hỗ trợ retry/resume idempotent. Interim segment không lưu bền vững. Event replay hết hạn sau 24 giờ kể từ khi ghi, sau đó không được replay và phải được dọn khỏi DB; không thêm service để dọn.
+- Cleanup issue #14 chạy lúc startup và mỗi 60 giây, tối đa 500 dòng/lượt. Kiểm thử PostgreSQL guarded: `corepack pnpm --filter @lst/realtime test:integration:local`; integration test dùng fixture synthetic và `EXPLAIN` trên 50.000 replay rows để xác nhận index expiry được dùng. Cleanup chỉ xóa replay rows đã hết hạn.
 - Resume/retry meeting idempotent theo meeting ID/sequence.
 - Usage event có source-event key duy nhất, units rõ ràng và không chứa transcript/minutes.
 - Retry cùng source key không tăng usage hai lần; event và counter cập nhật transactionally hoặc rollup rebuild được.
