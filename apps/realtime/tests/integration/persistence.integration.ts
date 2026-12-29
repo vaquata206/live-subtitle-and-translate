@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createDb, eq, schema, sql, type Database } from '@lst/db';
+import { createDb, and, eq, schema, sql, type Database } from '@lst/db';
 import { PROTOCOL_VERSION } from '@lst/protocol';
 import {
   createTemporaryDatabase,
@@ -25,6 +25,45 @@ describe('realtime PostgreSQL persistence', () => {
     } finally {
       await temporary?.cleanup();
     }
+  });
+
+  it('observes a web stop API database transition without a publisher end event', async () => {
+    const userId = randomUUID();
+    const clientMeetingId = randomUUID();
+    const meetingId = randomUUID();
+    const [adminRole] = await db
+      .select({ id: schema.roles.id })
+      .from(schema.roles)
+      .where(eq(schema.roles.key, 'admin'));
+    if (!adminRole) throw new Error('Admin role fixture is missing');
+
+    await db.insert(schema.users).values({
+      id: userId,
+      email: `${userId}@example.test`,
+      role: 'admin',
+      roleId: adminRole.id,
+    });
+    await db.insert(schema.meetings).values({
+      id: meetingId,
+      ownerId: userId,
+      clientMeetingId,
+      title: 'Synthetic stop test',
+      startedAt: new Date(),
+    });
+
+    const deps = createRealtimeDeps(db);
+    expect(await deps.isViewerMeetingEnded!(meetingId)).toBe(false);
+    await db
+      .update(schema.meetings)
+      .set({ status: 'ended', endedAt: new Date() })
+      .where(
+        and(
+          eq(schema.meetings.ownerId, userId),
+          eq(schema.meetings.clientMeetingId, clientMeetingId),
+          eq(schema.meetings.status, 'live'),
+        ),
+      );
+    expect(await deps.isViewerMeetingEnded!(meetingId)).toBe(true);
   });
 
   it('persists authenticated publisher content and rejects a disabled share', async () => {

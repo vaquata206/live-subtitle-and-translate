@@ -227,7 +227,7 @@ chưa chạy, không đánh dấu đã nghiệm thu concurrency/migration hoặc
 - Nếu phát event thất bại hoặc không đảm bảo tính liên tục, đóng SSE để viewer reconnect và đồng bộ lại từ PostgreSQL; không âm thầm bỏ sót event. Lỗi đồng bộ chỉ ghi mã lỗi an toàn và gửi lỗi SSE trước khi đóng. Hàng đợi giới hạn 64 event và socket đệm tối đa 256 KiB; subscriber vượt ngưỡng bị đóng để reconnect thay vì tiếp tục giữ dữ liệu trong bộ nhớ.
 - API web có thể kết thúc meeting hoặc thu hồi share trực tiếp trong DB mà không qua process realtime. Publisher kiểm tra trạng thái meeting/share và revision định kỳ và trước event. Protocol 1–2 kiểm tra liên tục phiên, entitlement và grant viewer; protocol 3 trở lên chỉ kiểm tra các quyền này khi kết nối. Vì vậy việc thu hồi phiên, entitlement hoặc grant không ngắt ngay kết nối protocol 3 trở lên; thay đổi chỉ áp dụng khi kết nối lại. Lỗi kiểm tra đang được thực hiện phải fail closed.
 - Một instance là điểm lỗi đơn: restart/deploy làm gián đoạn mọi kết nối live, không đảm bảo high availability. Extension và viewer phải tự reconnect, hiển thị trạng thái mất kết nối, replay event đã lưu; event tạm không bền có thể mất. Viewer giữ cursor bền vững qua reconnect/service restart và dừng retry khi server từ chối grant hết hạn/thu hồi; không log grant hoặc content. Việc mở rộng nhiều instance/broker là quyết định riêng về sau.
-- PIN chỉ dùng để mở quyền xem qua API web. API xác minh PIN rồi cấp quyền xem ngắn hạn, chỉ đọc, giới hạn theo meeting; không đặt PIN hay access token trong URL/log. Viewer công khai bị ngắt/từ chối khi meeting kết thúc.
+- PIN chỉ dùng để mở quyền xem qua API web. API xác minh PIN rồi cấp quyền xem ngắn hạn, chỉ đọc, giới hạn theo meeting; không đặt PIN hay access token trong URL/log. Viewer công khai bị ngắt/từ chối khi meeting kết thúc. Nếu stop API cập nhật meeting trực tiếp trong PostgreSQL mà publisher không gửi `meeting.end`, realtime phát hiện trạng thái `ended` bằng polling viewer hiện có, chỉ gửi một terminal status sau khi xác thực quyền xem kết thúc rồi đóng SSE; nội dung viewer đã nhận được giữ nguyên.
 - Chủ cuộc họp được xem lại nội dung đã lưu trong `/app/meetings` sau khi kết thúc, theo permission và `history.retention_days`. Chỉ dữ liệu phát sinh sau khi server chấp nhận chia sẻ mới có trên web; phiên không chia sẻ và transcript phát sinh trước thời điểm chia sẻ vẫn chỉ có ở extension.
 
 **Khoảng cách với đích V1:** public viewer đã có SSE, snapshot và replay cơ bản; vẫn cần nghiệm thu đầy đủ
@@ -277,7 +277,9 @@ Chính sách replay 24 giờ ở trên áp dụng cho event log có payload.
 
 Khoảng 5 giây là lịch kiểm tra idle, timeout kiểm tra/lưu là 5 giây; với protocol 1–2,
 thu hồi idle có thể cần gần 10 giây cộng độ trễ scheduler, không phải cam kết thu hồi trong đúng
-5 giây. Protocol 3 trở lên không kiểm tra lại phiên/entitlement trên kết nối đã mở. Timeout không hủy được thao tác DB/commit đã
+5 giây. Protocol 3 trở lên không kiểm tra lại phiên/entitlement trên kết nối đã mở, nhưng vẫn
+poll trạng thái terminal của meeting để nhận stop API. Lỗi truy vấn trạng thái fail closed và đóng
+SSE an toàn; không phát thêm content sau khi trạng thái kết thúc được nhận biết. Timeout không hủy được thao tác DB/commit đã
 dispatch; transaction kiểm tra cancellation trước commit, nhưng vẫn cần kiểm chứng cạnh tranh
 trên PostgreSQL thật. Không hỗ trợ publisher token một giờ cũ.
 
