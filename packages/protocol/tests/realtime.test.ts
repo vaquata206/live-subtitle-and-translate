@@ -87,14 +87,16 @@ describe('server and viewer messages', () => {
   });
 
   it('validates viewer events', () => {
-    expect(
-      ViewerEvent.safeParse({
-        type: 'snapshot',
-        meeting: { id: uuid, title: 'Synthetic', status: 'live', startedAt: '2026-01-01T00:00:00.000Z', endedAt: null },
-        segments: [],
-        translations: [],
-      }).success,
-    ).toBe(true);
+    const snapshot = {
+      type: 'snapshot',
+      watermark: 8,
+      meeting: { id: uuid, title: 'Synthetic', status: 'live', startedAt: '2026-01-01T00:00:00.000Z', endedAt: null },
+      segments: [],
+      translations: [],
+      summary: { liveText: 'Synthetic summary', liveLang: 'en', minutes: { title: 'Synthetic', summary: 'Notes' } },
+    };
+    expect(ViewerEvent.safeParse(snapshot).success).toBe(true);
+    expect(ViewerEvent.safeParse({ ...snapshot, watermark: -1 }).success).toBe(false);
     expect(ViewerEvent.safeParse({ type: 'translation', id: 's1', lang: 'vi', text: 'Xin chào' }).success).toBe(true);
     expect(ViewerEvent.safeParse({ type: 'status', status: 'paused' }).success).toBe(true);
     expect(

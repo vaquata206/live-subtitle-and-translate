@@ -28,6 +28,11 @@ export interface PublishSession {
 
 export class PublishDeniedError extends Error {}
 
+export interface ViewerSnapshot {
+  watermark: number;
+  [key: string]: unknown;
+}
+
 export interface RealtimeDeps {
   /** Verifies the extension refresh token from `hello`; returns null when invalid/expired. */
   authenticate(token: string): Promise<Principal | null>;
@@ -40,7 +45,7 @@ export interface RealtimeDeps {
   validateViewerGrant?(grantToken: string, meetingId: string): Promise<boolean>;
   /** Authorizes only the terminal status for an already-connected viewer, never meeting content. */
   validateViewerEnd?(grantToken: string, meetingId: string): Promise<boolean>;
-  getViewerSnapshot?(meetingId: string): Promise<unknown>;
+  getViewerSnapshot?(meetingId: string): Promise<ViewerSnapshot | null>;
   getViewerReplay?(meetingId: string, afterSeq: number): Promise<Array<{ seq: number; event: unknown }>>;
   getViewerLifecycle?(
     meetingId: string,
@@ -71,6 +76,16 @@ export const denyAllDeps: RealtimeDeps = {
   handleEvents: async () => undefined,
 };
 
+/**
+ * Builds the WebSocket publisher and SSE viewer server with injected persistence and authorization.
+ * Inputs: `deps` provides authentication, persistence and viewer authorization; `logger` configures Fastify logging;
+ * `helloTimeoutMs` bounds publisher handshakes; `maxMessageBytes` limits WebSocket frame size;
+ * `validationIntervalMs` controls idle checks; `validationTimeoutMs` bounds database-backed checks.
+ * Output: A configured Fastify instance that the caller can listen on or close.
+ * Errors: Rejects when Fastify or its WebSocket plugin cannot be initialized.
+ * Side effects: Registers HTTP/WebSocket routes and maintains in-memory viewer subscriber queues.
+ * Constraints: Uses one process-local subscriber registry and closes slow or unsynchronized streams.
+ */
 export async function buildServer({
   deps,
   logger = true,
@@ -306,6 +321,15 @@ export async function buildServer({
       .send();
   });
 
+  /**
+   * Synchronizes an authorized viewer with a fresh snapshot, committed replay and queued live events.
+   * Inputs: `req` supplies the meeting id, optional protocol version, reconnect cursor and bearer grant;
+   * `reply` provides the HTTP/SSE response socket.
+   * Output: An SSE response, an authorization/availability error, or a terminal status for an ended meeting.
+   * Errors: Database synchronization failures are reported with a safe error event and close the stream.
+   * Side effects: Registers a process-local subscriber and writes events to the response socket.
+   * Constraints: Subscriber registration precedes snapshot reads; previews never receive durable SSE IDs.
+   */
   app.get('/v1/viewer/:meetingId/stream', async (req, reply) => {
     const meetingId = (req.params as { meetingId?: string }).meetingId;
     const query = ViewerStreamQuery.safeParse(req.query);
@@ -349,7 +373,12 @@ export async function buildServer({
     let closed = false;
     let pending = 0;
     let queue = Promise.resolve();
-    let replayedThrough = 0;
+    const lastEventId = req.headers['last-event-id'];
+    const requestedAfterSeq =
+      typeof lastEventId === 'string' && /^\d+$/.test(lastEventId) && Number.isSafeInteger(Number(lastEventId))
+        ? Number(lastEventId)
+        : 0;
+    let replayedThrough = requestedAfterSeq;
     let pendingCount: number | undefined;
     let checkingCount = false;
     let finishSync!: () => void;
@@ -477,23 +506,27 @@ export async function buildServer({
           await endOrClose();
           return reply;
         }
-        send(
-          'snapshot',
-          snapshot && typeof snapshot === 'object'
-            ? { type: 'snapshot', ...(snapshot as Record<string, unknown>) }
-            : { type: 'snapshot', meeting: null, segments: [], translations: [] },
-        );
+        if (snapshot && (!Number.isSafeInteger(snapshot.watermark) || snapshot.watermark < 0)) {
+          throw new Error('Invalid viewer snapshot watermark');
+        }
+        const snapshotData: Record<string, unknown> = snapshot
+          ? { ...snapshot }
+          : { meeting: null, segments: [], translations: [] };
+        if (snapshot) {
+          // The snapshot includes every committed content update through this sequence.
+          replayedThrough = snapshot.watermark;
+        }
+        send('snapshot', { ...snapshotData, type: 'snapshot' });
       }
-      const lastEventId = req.headers['last-event-id'];
-      const afterSeq = typeof lastEventId === 'string' && /^\d+$/.test(lastEventId) ? Number(lastEventId) : 0;
-      replayedThrough = afterSeq;
       if (deps.getViewerReplay) {
-        const replay = await withViewerTimeout(deps.getViewerReplay(meetingId, afterSeq));
+        const replay = await withViewerTimeout(deps.getViewerReplay(meetingId, replayedThrough));
         if (closed || !(await viewerAllowed())) {
           await endOrClose();
           return reply;
         }
         for (const item of replay) {
+          // Snapshot-covered or already-replayed sequences must not be applied a second time.
+          if (item.seq <= replayedThrough) continue;
           send('message', item.event, String(item.seq));
           replayedThrough = Math.max(replayedThrough, item.seq);
         }

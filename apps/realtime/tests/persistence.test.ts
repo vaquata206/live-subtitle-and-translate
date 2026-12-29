@@ -50,6 +50,20 @@ function database() {
     overrides: [] as Array<{ feature: string; value: boolean; expiresAt: Date | null }>,
     identities: new Map<number, string>(),
     speakerRows: [] as Array<{ index: number; name: string }>,
+    segmentRows: [] as Array<{
+      id: string;
+      seq: number;
+      speaker: number | null;
+      startMs: number;
+      endMs: number;
+      text: string;
+    }>,
+    translationRows: [] as Array<{ segmentId: string; lang: string; text: string }>,
+    summaryRows: [] as Array<{
+      liveText: string | null;
+      liveLang: string | null;
+      minutes: unknown;
+    }>,
     replayRows: [] as Array<{ seq: number; payload: unknown }>,
     lifecycleRows: [] as Array<{ revision: number; action: 'paused' | 'resumed'; at: Date; afterSeq: number }>,
     viewerPayloads: [] as unknown[],
@@ -58,6 +72,7 @@ function database() {
   const conditions: Array<{ table: unknown; expression: unknown }> = [];
   const joins: unknown[] = [];
   const writes: string[] = [];
+  const transactionConfigs: unknown[] = [];
   let inTransaction = false;
   const db = {
     select: vi.fn(() => {
@@ -86,7 +101,9 @@ function database() {
         if (table === schema.userFeatureOverrides) return state.overrides;
         if (table === schema.publisherEventIdentities)
           return Array.from(state.identities.values(), (digest) => ({ digest }));
-        if (table === schema.segments || table === schema.segmentTranslations) return [];
+        if (table === schema.segments) return state.segmentRows;
+        if (table === schema.segmentTranslations) return state.translationRows;
+        if (table === schema.summaries) return state.summaryRows;
         if (table === schema.speakers) return state.speakerRows;
         if (table === schema.viewerEvents) return state.replayRows;
         if (table === schema.shareLifecycleEvents) return state.lifecycleRows;
@@ -131,12 +148,13 @@ function database() {
       writes.push('update');
       return { set: () => ({ where: async () => undefined }) };
     }),
-    transaction: async (run: (tx: unknown) => Promise<void>) => {
+    transaction: async <T>(run: (tx: unknown) => Promise<T>, config?: unknown): Promise<T> => {
       inTransaction = true;
+      transactionConfigs.push(config);
       const start = writes.length;
       const identities = new Map(state.identities);
       try {
-        await run(db);
+        return await run(db);
       } catch (error) {
         writes.splice(start);
         state.identities = identities;
@@ -146,7 +164,7 @@ function database() {
       }
     },
   };
-  return { db: db as unknown as ReturnType<typeof createDb>, state, conditions, joins, writes };
+  return { db: db as unknown as ReturnType<typeof createDb>, state, conditions, joins, writes, transactionConfigs };
 }
 
 function render(expression: unknown) {
@@ -162,6 +180,32 @@ function render(expression: unknown) {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('database publishing authorization', () => {
+  it('reads viewer content and its committed watermark in one repeatable-read snapshot', async () => {
+    const { db, state, transactionConfigs } = database();
+    state.meeting.lastSeq = 7;
+    state.segmentRows = [{ id: 'synthetic-7', seq: 7, speaker: 0, startMs: 1000, endMs: 2000, text: 'Synthetic' }];
+    state.summaryRows = [
+      {
+        liveText: 'Synthetic live summary',
+        liveLang: 'en',
+        minutes: { title: 'Synthetic minutes', summary: 'Synthetic minutes summary' },
+      },
+    ];
+
+    const snapshot = await createRealtimeDeps(db).getViewerSnapshot!(meetingId);
+
+    expect(snapshot).toMatchObject({
+      watermark: 7,
+      segments: [{ id: 'synthetic-7', seq: 7 }],
+      summary: {
+        liveText: 'Synthetic live summary',
+        liveLang: 'en',
+        minutes: { title: 'Synthetic minutes', summary: 'Synthetic minutes summary' },
+      },
+    });
+    expect(transactionConfigs).toEqual([{ isolationLevel: 'repeatable read', accessMode: 'read only' }]);
+  });
+
   it('preserves sequence boundaries for replayed captions and lifecycle events', async () => {
     const { db, state } = database();
     state.replayRows = [{ seq: 5, payload: { type: 'segment', segment: { id: 'synthetic' } } }];

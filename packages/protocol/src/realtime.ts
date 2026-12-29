@@ -196,6 +196,8 @@ export const ViewerStreamQuery = z.object({
 export const ViewerEvent = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('snapshot'),
+    /** Highest committed publisher sequence represented by this snapshot; previews never advance it. */
+    watermark: seq.optional(),
     meeting: z.object({
       id: z.uuid(),
       title: z.string(),
@@ -216,6 +218,14 @@ export const ViewerEvent = z.discriminatedUnion('type', [
       }),
     ),
     translations: z.array(z.object({ segmentId: segmentId, lang: langCode, text: z.string() })),
+    summary: z
+      .object({
+        liveText: z.string().nullable(),
+        liveLang: langCode.nullable(),
+        minutes: z.object({ title: z.string(), summary: z.string() }).nullable(),
+      })
+      .nullable()
+      .optional(),
   }),
   z.object({ type: z.literal('segment'), seq: seq.optional(), segment: SegmentFinalEvent.shape.segment }),
   z.object({ type: z.literal('translation'), id: segmentId, lang: langCode, text: z.string() }),

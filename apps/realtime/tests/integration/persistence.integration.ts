@@ -83,6 +83,10 @@ describe('realtime PostgreSQL persistence', () => {
     expect(segments).toHaveLength(1);
     expect(segments[0]).toMatchObject({ id: 'synthetic-1', seq: 1 });
     expect(session.ackedSeq).toBe(1);
+    expect(await deps.getViewerSnapshot!(meetingId)).toMatchObject({
+      watermark: 1,
+      segments: [{ id: 'synthetic-1', seq: 1 }],
+    });
 
     const competing = await deps.openSession(principal, {
       type: 'hello',
@@ -99,12 +103,25 @@ describe('realtime PostgreSQL persistence', () => {
           segment: { id, speaker: null, text: 'Synthetic content', start: 1, end: 2 },
         }) as const,
     );
-    const results = await Promise.allSettled([
+    const snapshotRace = Promise.all(Array.from({ length: 8 }, () => deps.getViewerSnapshot!(meetingId)));
+    const publicationResults = Promise.allSettled([
       deps.handleEvents(session, [competingEvents[0]!]),
       deps.handleEvents(competing, [competingEvents[1]!]),
     ]);
+    const [results, racedSnapshots] = await Promise.all([publicationResults, snapshotRace]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    for (const snapshot of racedSnapshots) {
+      if (!snapshot || typeof snapshot.watermark !== 'number' || !Array.isArray(snapshot.segments)) {
+        throw new Error('Viewer snapshot is missing its sequence boundary or content');
+      }
+      const maxSegmentSeq = snapshot.segments.reduce<number>((maxSeq, segment) => {
+        if (typeof segment !== 'object' || segment === null || !('seq' in segment) || typeof segment.seq !== 'number')
+          return maxSeq;
+        return Math.max(maxSeq, segment.seq);
+      }, 0);
+      expect(maxSegmentSeq).toBeLessThanOrEqual(snapshot.watermark);
+    }
     const stored = await db.select().from(schema.segments).where(eq(schema.segments.meetingId, meetingId));
     expect(stored).toHaveLength(2);
     expect(stored.filter((segment) => segment.seq === 2)).toHaveLength(1);

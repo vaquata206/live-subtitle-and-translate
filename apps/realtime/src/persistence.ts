@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import { and, asc, createDb, eq, gt, isNull, schema, sql } from '@lst/db';
 import { EntitlementError, FEATURES, requireFeature, resolveEntitlements, UNLIMITED } from '@lst/entitlements';
 import type { HelloMessage, PublisherEvent } from '@lst/protocol';
-import { PublishDeniedError, type Principal, type PublishSession, type RealtimeDeps } from './server';
+import {
+  PublishDeniedError,
+  type Principal,
+  type PublishSession,
+  type RealtimeDeps,
+  type ViewerSnapshot,
+} from './server';
 
 const {
   meetings,
@@ -439,63 +445,102 @@ export function createRealtimeDeps(db = createDb()): RealtimeDeps {
     validateViewerGrant: (grantToken, meetingId) => checkViewerGrant(grantToken, meetingId, 'live'),
     validateViewerEnd: (grantToken, meetingId) => checkViewerGrant(grantToken, meetingId, 'ended'),
 
-    async getViewerSnapshot(meetingId: string): Promise<unknown> {
-      const [meeting] = await db
-        .select({
-          id: meetings.id,
-          title: meetings.title,
-          status: meetings.status,
-          startedAt: meetings.startedAt,
-          endedAt: meetings.endedAt,
-        })
-        .from(meetings)
-        .where(eq(meetings.id, meetingId))
-        .limit(1);
-      if (!meeting || meeting.status !== 'live') return null;
-      const [share] = await db
-        .select({ status: meetingShares.status })
-        .from(meetingShares)
-        .where(eq(meetingShares.meetingId, meetingId))
-        .limit(1);
-      const [segmentRows, translationRows, speakerRows] = await Promise.all([
-        db
-          .select({
-            id: segments.id,
-            seq: segments.seq,
-            speaker: segments.speakerIdx,
-            startMs: segments.startMs,
-            endMs: segments.endMs,
-            text: segments.text,
-          })
-          .from(segments)
-          .where(eq(segments.meetingId, meetingId))
-          .orderBy(asc(segments.seq)),
-        db
-          .select({
-            segmentId: segmentTranslations.segmentId,
-            lang: segmentTranslations.lang,
-            text: segmentTranslations.text,
-          })
-          .from(segmentTranslations)
-          .where(eq(segmentTranslations.meetingId, meetingId)),
-        db
-          .select({ index: speakers.idx, name: speakers.displayName })
-          .from(speakers)
-          .where(eq(speakers.meetingId, meetingId)),
-      ]);
-      return {
-        meeting: {
-          id: meeting.id,
-          title: meeting.title,
-          status: meeting.status,
-          startedAt: meeting.startedAt.toISOString(),
-          endedAt: meeting.endedAt?.toISOString() ?? null,
+    /**
+     * Reads public viewer content and its highest committed sequence from one repeatable-read snapshot.
+     * Inputs: `meetingId` identifies the meeting whose state is requested.
+     * Output: A snapshot object with `watermark` and viewer content, or `null` when the meeting is not live.
+     * Errors: Propagates PostgreSQL transaction and query failures to the SSE synchronization handler.
+     * Side effects: Opens and commits a read-only database transaction.
+     * Constraints: Never returns meeting content for a missing or ended meeting.
+     */
+    async getViewerSnapshot(meetingId: string): Promise<ViewerSnapshot | null> {
+      return db.transaction(
+        async (tx) => {
+          const [meeting] = await tx
+            .select({
+              id: meetings.id,
+              title: meetings.title,
+              status: meetings.status,
+              startedAt: meetings.startedAt,
+              endedAt: meetings.endedAt,
+              lastSeq: meetings.lastSeq,
+            })
+            .from(meetings)
+            .where(eq(meetings.id, meetingId))
+            .limit(1);
+          if (!meeting || meeting.status !== 'live') return null;
+          const [share] = await tx
+            .select({ status: meetingShares.status })
+            .from(meetingShares)
+            .where(eq(meetingShares.meetingId, meetingId))
+            .limit(1);
+          const [segmentRows, translationRows, speakerRows, summaryRows] = await Promise.all([
+            tx
+              .select({
+                id: segments.id,
+                seq: segments.seq,
+                speaker: segments.speakerIdx,
+                startMs: segments.startMs,
+                endMs: segments.endMs,
+                text: segments.text,
+              })
+              .from(segments)
+              .where(eq(segments.meetingId, meetingId))
+              .orderBy(asc(segments.seq)),
+            tx
+              .select({
+                segmentId: segmentTranslations.segmentId,
+                lang: segmentTranslations.lang,
+                text: segmentTranslations.text,
+              })
+              .from(segmentTranslations)
+              .where(eq(segmentTranslations.meetingId, meetingId)),
+            tx
+              .select({ index: speakers.idx, name: speakers.displayName })
+              .from(speakers)
+              .where(eq(speakers.meetingId, meetingId)),
+            tx
+              .select({
+                liveText: summaries.liveText,
+                liveLang: summaries.liveLang,
+                minutes: summaries.minutes,
+              })
+              .from(summaries)
+              .where(eq(summaries.meetingId, meetingId))
+              .limit(1),
+          ]);
+          const [summary] = summaryRows;
+          const minutes = summary?.minutes;
+          // Expose only the structured minutes fields rendered by the public viewer.
+          const minutesSummary =
+            minutes &&
+            typeof minutes === 'object' &&
+            'title' in minutes &&
+            typeof minutes.title === 'string' &&
+            'summary' in minutes &&
+            typeof minutes.summary === 'string'
+              ? { title: minutes.title, summary: minutes.summary }
+              : null;
+          return {
+            watermark: meeting.lastSeq,
+            meeting: {
+              id: meeting.id,
+              title: meeting.title,
+              status: meeting.status,
+              startedAt: meeting.startedAt.toISOString(),
+              endedAt: meeting.endedAt?.toISOString() ?? null,
+            },
+            shareStatus: share?.status ?? 'active',
+            speakers: Object.fromEntries(speakerRows.map((speaker) => [speaker.index, speaker.name])),
+            segments: segmentRows,
+            translations: translationRows,
+            summary: summary
+              ? { liveText: summary.liveText, liveLang: summary.liveLang, minutes: minutesSummary }
+              : null,
+          };
         },
-        shareStatus: share?.status ?? 'active',
-        speakers: Object.fromEntries(speakerRows.map((speaker) => [speaker.index, speaker.name])),
-        segments: segmentRows,
-        translations: translationRows,
-      };
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+      );
     },
 
     async getViewerReplay(meetingId: string, afterSeq: number) {
