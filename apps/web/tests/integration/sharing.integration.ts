@@ -229,6 +229,123 @@ describe('sharing transactions (PostgreSQL)', () => {
     expect(lifecycle.every((event) => event.at instanceof Date)).toBe(true);
   });
 
+  it('accepts one meeting through share, pause reload, resume and end without duplicate quota or paused backfill', async () => {
+    state.quota = 1;
+    const firstCreate = await (await share('v1-acceptance')).json();
+    expect(firstCreate).toMatchObject({ status: 'active', revision: 1 });
+
+    await db.insert(schema.segments).values({
+      meetingId: firstCreate.meetingId,
+      id: 'accepted-before-pause',
+      seq: 1,
+      startMs: 0,
+      endMs: 1000,
+      text: 'Synthetic accepted content',
+    });
+    await db.update(schema.meetings).set({ lastSeq: 1 }).where(eq(schema.meetings.id, firstCreate.meetingId));
+
+    const activeView = await getPublicContent(
+      new NextRequest(`http://localhost/api/public/meetings/${firstCreate.slug}/content`, {
+        method: 'POST',
+        body: JSON.stringify({ pin: firstCreate.pin }),
+      }),
+      { params: Promise.resolve({ slug: firstCreate.slug }) },
+    );
+    expect(activeView.status).toBe(200);
+    expect(await activeView.json()).toMatchObject({
+      segments: [{ id: 'accepted-before-pause', seq: 1 }],
+      shareStatus: 'active',
+    });
+
+    expect(await (await control('pause', 'v1-acceptance', 1)).json()).toEqual({
+      status: 'paused',
+      revision: 2,
+    });
+
+    expect(await (await readStatus('v1-acceptance')).json()).toEqual({
+      ...firstCreate,
+      status: 'paused',
+      meetingStatus: 'live',
+      revision: 2,
+    });
+    expect(await (await share('v1-acceptance')).json()).toEqual({
+      ...firstCreate,
+      status: 'paused',
+      revision: 2,
+    });
+
+    const pausedView = await getPublicContent(
+      new NextRequest(`http://localhost/api/public/meetings/${firstCreate.slug}/content`, {
+        method: 'POST',
+        body: JSON.stringify({ pin: firstCreate.pin }),
+      }),
+      { params: Promise.resolve({ slug: firstCreate.slug }) },
+    );
+    expect(pausedView.status).toBe(200);
+    expect(await pausedView.json()).toMatchObject({
+      segments: [{ id: 'accepted-before-pause', seq: 1 }],
+      shareStatus: 'paused',
+    });
+
+    expect(await (await control('resume', 'v1-acceptance', 2)).json()).toEqual({
+      status: 'active',
+      revision: 3,
+    });
+    expect(await (await readStatus('v1-acceptance')).json()).toEqual({
+      ...firstCreate,
+      status: 'active',
+      meetingStatus: 'live',
+      revision: 3,
+    });
+
+    await db.insert(schema.segments).values({
+      meetingId: firstCreate.meetingId,
+      id: 'accepted-after-resume',
+      seq: 2,
+      startMs: 1000,
+      endMs: 2000,
+      text: 'Synthetic resumed content',
+    });
+    await db.update(schema.meetings).set({ lastSeq: 2 }).where(eq(schema.meetings.id, firstCreate.meetingId));
+
+    const stop = await stopShare(
+      new NextRequest('http://localhost/api/extension/share/stop', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${'T'.repeat(43)}` },
+        body: JSON.stringify({ clientMeetingId: 'v1-acceptance' }),
+      }),
+    );
+    expect(stop.status).toBe(200);
+    expect(await stop.json()).toEqual({ ok: true });
+
+    expect((await share('v1-acceptance')).status).toBe(409);
+    expect((await share('another-v1-meeting')).status).toBe(403);
+
+    const meetings = await db.select().from(schema.meetings).where(eq(schema.meetings.ownerId, state.userId));
+    expect(meetings).toHaveLength(1);
+    expect(meetings[0]).toMatchObject({ status: 'ended', lastSeq: 2 });
+
+    const endedView = await getPublicContent(
+      new NextRequest(`http://localhost/api/public/meetings/${firstCreate.slug}/content`, {
+        method: 'POST',
+        body: JSON.stringify({ pin: firstCreate.pin }),
+      }),
+      { params: Promise.resolve({ slug: firstCreate.slug }) },
+    );
+    expect(endedView.status).toBe(404);
+    expect(await endedView.json()).toEqual({ error: 'not_found' });
+
+    const lifecycle = await db
+      .select()
+      .from(schema.shareLifecycleEvents)
+      .where(eq(schema.shareLifecycleEvents.meetingId, firstCreate.meetingId))
+      .orderBy(schema.shareLifecycleEvents.revision);
+    expect(lifecycle.map(({ action, revision, afterSeq }) => ({ action, revision, afterSeq }))).toEqual([
+      { action: 'paused', revision: 2, afterSeq: 1 },
+      { action: 'resumed', revision: 3, afterSeq: 1 },
+    ]);
+  });
+
   it('rolls back a pause when the lifecycle record cannot be inserted', async () => {
     const created = await (await share('lifecycle-rollback')).json();
     await db.insert(schema.shareLifecycleEvents).values({
