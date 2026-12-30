@@ -310,6 +310,38 @@ PR này cũng là nơi dual-write bắt buộc cho cả user mới và mọi tha
 
 **Quay lại:** tắt UI pause/resume đồng bộ với backend; giữ capture local. Không tự chuyển paused thành active khi rollback.
 
+## Issue #16 — nghiệm thu V1 share/pause/replay/stop
+
+**Bổ sung kiểm tra tập trung:** guarded PostgreSQL integration phủ chuỗi share → paused reload → resume → end với cùng owner, meeting, link và PIN. Kiểm tra chỉ tạo một meeting/share, giữ quota một slot, giữ snapshot trước pause, không thay PIN/link, lifecycle pause/resume theo revision và `afterSeq`, cùng từ chối share sau end.
+
+**Coverage đã có và được dùng cho cổng nghiệm thu:**
+
+- Extension: outbox, lost ACK, reconnect/replay, bounded retry, failed stop, terminal ACK và giữ local capture trong unit tests.
+- Realtime: replay/snapshot, lifecycle ordering/deduplication, stop API terminal polling, protocol 1–2 vs 3+, mất subscriber và preview event.
+- Web/PostgreSQL: retry/dedup meeting và PIN, quota, pause/resume transaction, lifecycle rollback, owner/ended/share denials và viewer PIN/grant.
+- Browser: 3 Playwright synthetic checks trên Chromium cho layout 280/320/360/600 px, copy exact, keyboard/focus và axe WCAG 2.2 AA.
+
+**Kết quả kiểm tra 2026-12-30:**
+
+- `@lst/web lint`: pass.
+- `@lst/web typecheck`: pass.
+- `@lst/web test`: pass, 196 unit tests.
+- `@lst/realtime lint`: pass.
+- `@lst/realtime typecheck`: pass.
+- `@lst/realtime test` focused: pass, 80 tests.
+- `@lst/realtime build`: pass.
+- `@lst/extension lint`: pass.
+- `@lst/extension typecheck`: pass.
+- `@lst/extension test`: pass, 90 tests.
+- `@lst/extension test:e2e`: pass, 3 Chromium/Axe checks.
+
+**Không thể xác nhận trong môi trường hiện tại:**
+
+- PostgreSQL integration Neon bị từ chối auth trong `.env.test.local`; 19 web/realtime integration checks không chạy.
+- Docker Desktop/PostgreSQL local không chạy, nên không thể fallback sang local provider.
+- Không chạy Chrome extension MV3 thật, Deepgram hoặc đa-process/service thật.
+- Kết quả guarded PostgreSQL phải được ghi lại khi database test có credentials hợp lệ.
+
 ## PR 11 — PIN viewer chỉ truy cập khi live
 
 **Phụ thuộc:** PR 10, PR 10a (trạng thái/lifecycle) và viewer/share API hiện có. Nghiệm thu end-to-end cùng UI PR 10b.
