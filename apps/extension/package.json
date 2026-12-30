@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:e2e": "node scripts/run-browser-tests.mjs",
     "icons": "node scripts/gen-icons.mjs",
     "package": "node scripts/package.mjs"
   },

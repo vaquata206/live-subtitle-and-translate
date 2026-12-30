@@ -535,7 +535,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 els.shareMeeting.addEventListener('click', async () => {
-  if (!captureState.sessionId || !isActive()) return;
+  if (
+    !captureState.sessionId ||
+    !isActive() ||
+    shareState === 'creating' ||
+    shareState === 'pausing' ||
+    shareState === 'resuming'
+  )
+    return;
   clearShareOutput();
   shareState = 'creating';
   renderShareControls();
