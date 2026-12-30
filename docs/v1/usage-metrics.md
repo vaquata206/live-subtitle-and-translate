@@ -47,3 +47,32 @@ cho đến khi có quyết định về nguồn dữ liệu này.
 - Khoảng tùy chỉnh cắt ngang tháng trả tổng event chính xác, không cộng trùng rollup tháng.
 - User chỉ thấy số của mình; admin thấy tổng toàn hệ thống theo permission; custom role không được tự bypass.
 - Tổng giây STT được giữ chính xác qua nhiều session; thiếu `total_tokens` không tạo event token; kiểm thử timezone tài khoản và khoảng nửa mở.
+
+## Xác minh PostgreSQL cho dashboard range (issue #17)
+
+Test guarded giữ toàn bộ fixture synthetic:
+
+- 50.000 usage events, phân bố giữa hai synthetic user và hai metric kind.
+- 30.000 meeting rows cộng 5 meeting ranh giới synthetic với `started_at` trước, bằng, trong và bằng `endExclusive`.
+- User, event và meeting dùng UUID/email synthetic dưới domain `.example.test`; không có transcript, phút họp, email hay dữ liệu production.
+- `ANALYZE` chạy trước `EXPLAIN` cho cả bảng meetings và usage_events.
+- Global meeting range yêu cầu planner dùng `meetings_started_status_idx`; global usage range yêu cầu `usage_events_kind_at_idx`.
+- Own meeting range yêu cầu `meetings_owner_started_idx`; own usage range được kiểm tra theo `usage_events_kind_at_idx` hoặc `usage_events_user_at_idx`.
+- Test đối chiếu số meeting own bằng 2 và end-exclusive loại meeting ở đúng `end`, trong khi all scope yêu cầu permission phía route.
+
+Lệnh guarded:
+
+```sh
+corepack pnpm --filter @lst/db test:integration
+corepack pnpm --filter @lst/db test:integration:local
+corepack pnpm --filter @lst/db test:integration:neon
+```
+
+PostgreSQL local yêu cầu `DB_TEST_ADMIN_URL` trỏ tới database loopback tên bắt đầu bằng `test`; Neon yêu cầu branch test rõ ràng qua `NEON_TEST_DATABASE_URL`, `NEON_TEST_BRANCH_ID` và `NEON_PRODUCTION_BRANCH_ID`. Harness tạo/xóa database hoặc reset schema public chỉ trong môi trường guarded.
+
+Trạng thái môi trường hiện tại:
+
+- Docker Desktop daemon và PostgreSQL local không khả dụng trong môi trường kiểm tra.
+- Guard local dừng vì thiếu `DB_TEST_ADMIN_URL`.
+- Guard Neon dừng ở password authentication cho tài khoản test; không có fixture hoặc dữ liệu production nào bị ghi.
+- Không thêm migration hoặc ép planner setting: schema đã có cả global và own range indexes liên quan, và test sẽ giữ nguyên fallback/đường query thực tế để phát hiện hồi quy.

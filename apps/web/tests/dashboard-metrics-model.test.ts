@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildMetricsQuery, formatMetricsMonth } from '../src/app/app/_lib/dashboard-metrics-model';
+import { resolveMetricsRange } from '../src/lib/metrics/date-range';
 
 describe('dashboard metrics period', () => {
   const defaults = {
@@ -44,5 +45,28 @@ describe('dashboard metrics period', () => {
         validationError: 'Ngày bắt đầu phải nằm trước hoặc trùng ngày kết thúc.',
       });
     }
+  });
+});
+
+describe('dashboard metrics timezone range', () => {
+  it('uses an exclusive end for an inclusive custom date range', () => {
+    const range = resolveMetricsRange('UTC', '2026-03-31', '2026-03-31');
+
+    expect(range.start.toISOString()).toBe('2026-03-31T00:00:00.000Z');
+    expect(range.end.toISOString()).toBe('2026-04-01T00:00:00.000Z');
+  });
+
+  it('crosses DST boundaries in the account timezone', () => {
+    const newYorkRange = resolveMetricsRange('America/New_York', '2026-03-07', '2026-03-09');
+
+    expect(newYorkRange.start.toISOString()).toBe('2026-03-07T05:00:00.000Z');
+    expect(newYorkRange.end.toISOString()).toBe('2026-03-10T04:00:00.000Z');
+  });
+
+  it('handles DST fall-back without turning the range into a full extra day', () => {
+    const newYorkRange = resolveMetricsRange('America/New_York', '2026-10-31', '2026-11-01');
+
+    expect(newYorkRange.start.toISOString()).toBe('2026-10-31T04:00:00.000Z');
+    expect(newYorkRange.end.toISOString()).toBe('2026-11-02T05:00:00.000Z');
   });
 });
